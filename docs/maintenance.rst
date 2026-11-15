@@ -208,7 +208,9 @@ Other Tools
     Pipes new messages from mirrored public-inbox archives into a command,
     such as procmail. It can also configure the archives as shallow and
     prune messages it has already delivered, which saves a lot of disk.
-    Configured separately in ``pi-piper.conf``.
+    The first run on an inbox pipes nothing, so you do not get its old
+    mail. A new epoch that the inbox starts after that is piped from its
+    first message. Configured separately in ``pi-piper.conf``.
 
 ``grok-pi-indexer``
     Runs public-inbox's indexing commands over mirrored archives. Designed

@@ -1,6 +1,12 @@
 v3.0 (TBD)
 ----------
 - Require Python 3.9 or newer
+- grok-pi-piper now pipes every message in a new public-inbox epoch.
+  It used to start a new epoch at its latest message, as if the inbox
+  were new, so the consumer lost all mail that reached the epoch before
+  the first pull. A first-time setup still pipes nothing, even when the
+  epochs of the inbox are cloned and hooked in any order. See the
+  TRACKING section in grok-pi-piper(1)
 - New ``grok-shallow-tar`` command, which publishes shallow single-branch
   repositories as tarballs so a CI swarm can pull them off a CDN instead
   of making the server build an identical ``--depth=1`` pack for every

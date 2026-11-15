@@ -33,22 +33,23 @@ def git_get_message_from_pi(fullpath: str, commit_id: str) -> bytes:
     return out
 
 
-def git_get_new_revs(fullpath: str, pipelast: int | None = None) -> list[tuple[str, str]]:
+def git_get_new_revs(fullpath: str, pipelast: int | None = None, from_root: bool = False) -> list[tuple[str, str]]:
+    rev_range: list[str] = []
     if pipelast:
-        rev_range = f'-n {pipelast}'
-    else:
+        rev_range = ['-n', str(pipelast)]
+    elif not from_root:
         latest = Path(fullpath, 'pi-piper.latest').read_text(encoding='utf-8').strip()
-        rev_range = f'{latest}..'
+        rev_range = [f'{latest}..']
 
     # Terminate each record with a NUL instead of relying on a newline. These
     # subjects are email Subject: headers, so they can carry anything a mail
     # client saw fit to put there -- \v, \f, U+0085 and friends all count as
     # line breaks to str.splitlines(), and git escapes none of them. A NUL is
     # the one byte that cannot appear inside the record.
-    args = ['rev-list', '--pretty=format:%H %s%x00', '--reverse', rev_range, 'master']
+    args = ['rev-list', '--pretty=format:%H %s%x00', '--reverse', *rev_range, 'master']
     ecode, out, _err = grokmirror.run_git_command(fullpath, args)
     if ecode > 0:
-        raise grokmirror.GrokMissingRevisionsError(f'Could not iterate {rev_range} in {fullpath}')
+        raise grokmirror.GrokMissingRevisionsError(f'Could not iterate {" ".join(rev_range)} master in {fullpath}')
 
     newrevs = []
     for record in out.split('\0'):
@@ -70,6 +71,48 @@ def reshallow(repo: str, commit_id: str) -> int:
     logger.info('   prune: %s ', repo)
     ecode, _out, _err = grokmirror.run_git_command(repo, ['gc', '--prune=now'])
     return ecode
+
+
+def get_epoch(repo: str) -> tuple[Path, int] | None:
+    """Return (inbox directory, epoch number) for a <inbox>/git/<N>.git path."""
+    path = Path(repo)
+    if path.parent.name != 'git' or path.suffix != '.git' or not path.stem.isdigit():
+        return None
+    return path.parent.parent, int(path.stem)
+
+
+def is_rollover(repo: str, dryrun: bool) -> bool:
+    """Tell an epoch that public-inbox started after we began tracking its inbox.
+
+    Such an epoch holds only new mail. Any other untracked epoch is part of
+    a first-time setup, and piping its history would flood the consumer.
+
+    The hooks of a first-time clone run in any order, so a tracked sibling
+    proves nothing. Instead, the first hook for an inbox records the highest
+    epoch on disk, and only epochs above it are rollovers. A number, unlike
+    a list, also covers an older epoch whose clone arrives late. An epoch
+    that grok-pull has not created yet when the first hook runs still looks
+    like a rollover: only the remote's list of epochs could tell them apart.
+    """
+    found = get_epoch(repo)
+    if found is None:
+        return False
+    inboxdir, epoch = found
+    marker = inboxdir / 'pi-piper.setup-epoch'
+    with grokmirror.locked_repo(inboxdir):
+        recorded = marker.read_text(encoding='utf-8').strip() if marker.exists() else ''
+        if recorded.isdigit():
+            return epoch > int(recorded)
+        epochs = [get_epoch(str(sibling)) for sibling in inboxdir.joinpath('git').glob('*.git')]
+        numbers = [num for _inbox, num in filter(None, epochs)]
+        # Tracked epochs without a usable marker means an older grok-pi-piper
+        # set up this inbox or the marker got damaged; either way, every epoch
+        # there was at setup time has a bookmark.
+        tracked = [num for num in numbers if (inboxdir / 'git' / f'{num}.git' / 'pi-piper.latest').exists()]
+        setup_epoch = max(tracked) if tracked else max(numbers)
+        if not dryrun:
+            marker.write_text(f'{setup_epoch}\n', encoding='utf-8')
+    return epoch > setup_epoch
 
 
 def init_piper_tracking(repo: str, shallow: bool) -> bool:
@@ -97,7 +140,10 @@ def run_pi_repo(
         sys.exit(1)
 
     statf = Path(repo, 'pi-piper.latest')
-    if not statf.exists():
+    from_root = not statf.exists() and is_rollover(repo, dryrun)
+    if from_root:
+        logger.info('New epoch %s, piping it from the start', repo)
+    elif not statf.exists():
         if dryrun:
             logger.info('Would have set up piper for %s [DRYRUN]', repo)
             return
@@ -106,8 +152,12 @@ def run_pi_repo(
         return
 
     try:
-        revlist = git_get_new_revs(repo, pipelast=pipelast)
+        revlist = git_get_new_revs(repo, pipelast=pipelast, from_root=from_root)
     except grokmirror.GrokMissingRevisionsError:
+        if from_root:
+            # grok-pull has not fetched into the new epoch yet
+            logger.info('Could not list revs in %s', repo)
+            return
         # this could have happened if the public-inbox repository
         # got rebased, e.g. due to GDPR-induced history editing.
         # For now, bluntly handle this by getting rid of our

@@ -88,6 +88,24 @@ Note, that initial clone may take a long time, even if you set
 shallow=yes.
 .sp
 See pi\-piper.conf for other config options.
+.SH TRACKING
+.sp
+Each epoch remembers the last message it piped in a \fBpi\-piper.latest\fP
+file in the epoch\(aqs repository.
+.sp
+The first time grok\-pi\-piper sees an inbox, it pipes nothing. It starts
+every epoch that is on disk at that moment from its latest message, so
+you do not get years of old mail. It writes the highest of those epoch
+numbers into \fBpi\-piper.setup\-epoch\fP in the inbox directory.
+.sp
+When public\-inbox later starts a new epoch, its number is above the one
+in \fBpi\-piper.setup\-epoch\fP\&. grok\-pi\-piper pipes all messages in that
+epoch, from the first one, because they are all new mail.
+.sp
+If grok\-pull has not yet created a directory for the newest epoch when
+the first hook for an inbox runs, that epoch looks like a new one later,
+and all of its messages get piped. Use \fB\-\-dry\-run\fP on a first\-time
+mirror if this matters to you.
 .SH OPTIONS
 .INDENT 0.0
 .INDENT 3.5

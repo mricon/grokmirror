@@ -62,6 +62,26 @@ shallow=yes.
 See pi-piper.conf for other config options.
 
 
+TRACKING
+--------
+Each epoch remembers the last message it piped in a ``pi-piper.latest``
+file in the epoch's repository.
+
+The first time grok-pi-piper sees an inbox, it pipes nothing. It starts
+every epoch that is on disk at that moment from its latest message, so
+you do not get years of old mail. It writes the highest of those epoch
+numbers into ``pi-piper.setup-epoch`` in the inbox directory.
+
+When public-inbox later starts a new epoch, its number is above the one
+in ``pi-piper.setup-epoch``. grok-pi-piper pipes all messages in that
+epoch, from the first one, because they are all new mail.
+
+If grok-pull has not yet created a directory for the newest epoch when
+the first hook for an inbox runs, that epoch looks like a new one later,
+and all of its messages get piped. Use ``--dry-run`` on a first-time
+mirror if this matters to you.
+
+
 OPTIONS
 -------
   -h, --help            show this help message and exit
