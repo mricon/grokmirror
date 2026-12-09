@@ -398,17 +398,22 @@ def promote_bundles(state: BundleState, now: int, publishdelay: int) -> None:
         logger.info('  published: %s', entry['name'])
 
 
-def prune_bundles(bundledir: Path, state: BundleState, now: int, prunedelay: int) -> None:
+def prune_bundles(bundledir: Path, state: BundleState, now: int, prunedelay: int, linked: str | None = None) -> None:
     """Delete bundles that have been off the list long enough.
 
     A client that fetched the list just before an entry was dropped is still
     working its way through it, and a CDN can hand out that old list for a
     good while longer, so a bundle has to outlive its last mention.
+
+    The bundle named by linked is what clone.bundle points at, and it stays
+    for as long as it does. Normally that is a listed bundle anyway. After a
+    lost state file it is a retired one, and the link cannot move off it
+    until a new full bundle is published.
     """
     keep: list[BundleEntry] = []
     for entry in state['bundles']:
         unlisted = entry['unlisted']
-        if unlisted is not None and now - unlisted >= prunedelay:
+        if unlisted is not None and now - unlisted >= prunedelay and entry['name'] != linked:
             (bundledir / entry['name']).unlink(missing_ok=True)
             logger.info('  pruned: %s', entry['name'])
             continue
@@ -416,7 +421,7 @@ def prune_bundles(bundledir: Path, state: BundleState, now: int, prunedelay: int
     state['bundles'] = keep
 
 
-def sweep_leftovers(bundledir: Path, state: BundleState, now: int, prunedelay: int) -> None:
+def sweep_leftovers(bundledir: Path, state: BundleState, now: int, prunedelay: int, linked: str | None = None) -> None:
     """Delete what a killed run left behind: git's lock, or an unrecorded bundle.
 
     git cannot remove its lock when it is killed outright, and a bundle that
@@ -426,8 +431,14 @@ def sweep_leftovers(bundledir: Path, state: BundleState, now: int, prunedelay: i
     A bundle that is not in the state was never on a list, so its age only
     has to rule out a run that is still going. --prune-delay is far longer
     than any run, and using it avoids one more option.
+
+    The bundle named by linked is what clone.bundle points at. It stays even
+    when the state does not know it, for the same reason prune_bundles()
+    keeps it.
     """
     known = {entry['name'] for entry in state['bundles']}
+    if linked is not None:
+        known.add(linked)
     for path in sorted(bundledir.iterdir()):
         if not BUNDLE_NAME_RE.match(path.name) or path.name in known:
             continue
@@ -441,25 +452,29 @@ def sweep_leftovers(bundledir: Path, state: BundleState, now: int, prunedelay: i
         logger.info('  stray: %s', path.name)
 
 
-def update_clone_bundle(bundledir: Path, state: BundleState) -> None:
+def update_clone_bundle(bundledir: Path, state: BundleState) -> str | None:
     """Keep clone.bundle pointing at the newest published full bundle.
 
     "repo" and anything else that hardcodes the old name goes on working. The
     link only ever moves onto a bundle that is already published, so it cannot
     end up pointing at a file the mirrors have not received yet.
+
+    Returns the name the link points at, or None when there is no link.
     """
+    link = bundledir / CLONE_NAME
+    current = str(link.readlink()) if link.is_symlink() else None
     published = [e for e in state['bundles'] if e['full'] and e['listed']]
     if not published:
-        return
+        return current
     target = max(published, key=lambda e: e['token'])['name']
-    link = bundledir / CLONE_NAME
-    if link.is_symlink() and str(link.readlink()) == target:
-        return
+    if current == target:
+        return target
     tmplink = bundledir / f'.{CLONE_NAME}.tmp'
     tmplink.unlink(missing_ok=True)
     tmplink.symlink_to(target)
     # Replaces the plain file left behind by the single-bundle layout, too.
     tmplink.replace(link)
+    return target
 
 
 def needs_full_bundle(state: BundleState, maxbundles: int) -> bool:
@@ -680,11 +695,12 @@ def generate_bundles(
             # last week is only reaching the list now, and one dropped from the
             # list last week is only being deleted now.
             promote_bundles(state, now, incremental.publishdelay)
-            prune_bundles(bundledir, state, now, incremental.prunedelay)
-            sweep_leftovers(bundledir, state, now, incremental.prunedelay)
+            # Before pruning, so that the link is already off a bundle that
+            # this run retires and prunes.
+            linked = update_clone_bundle(bundledir, state) if incremental.clonebundle else None
+            prune_bundles(bundledir, state, now, incremental.prunedelay, linked)
+            sweep_leftovers(bundledir, state, now, incremental.prunedelay, linked)
             write_bundle_list(bundledir, state)
-            if incremental.clonebundle:
-                update_clone_bundle(bundledir, state)
             write_state(bundledir, state)
             continue
 

@@ -24,7 +24,8 @@ v3.0 (TBD)
   deleted once they are older than ``--prune-delay``. When
   ``.bundlestate`` is missing, the bundles already in the directory are
   now recorded as retired and deleted after ``--prune-delay``; they also
-  used to stay for good
+  used to stay for good. The bundle that ``clone.bundle`` points at is
+  never deleted, so the link cannot be left pointing at nothing
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

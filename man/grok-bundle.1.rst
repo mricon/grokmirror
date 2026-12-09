@@ -154,6 +154,8 @@ directory whose ``.bundlestate`` cannot be read.
 If ``.bundlestate`` is deleted, the next run starts over with a new full
 bundle. The bundles already in the directory are kept for ``--prune-delay``
 and then deleted, because a CDN may still serve a list that names them.
+The bundle that ``clone.bundle`` points at is kept for longer if needed,
+until the link moves to the new full bundle.
 
 EXAMPLES
 --------

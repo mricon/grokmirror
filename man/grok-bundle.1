@@ -202,6 +202,8 @@ directory whose \fB\&.bundlestate\fP cannot be read.
 If \fB\&.bundlestate\fP is deleted, the next run starts over with a new full
 bundle. The bundles already in the directory are kept for \fB\-\-prune\-delay\fP
 and then deleted, because a CDN may still serve a list that names them.
+The bundle that \fBclone.bundle\fP points at is kept for longer if needed,
+until the link moves to the new full bundle.
 .SH EXAMPLES
 .INDENT 0.0
 .INDENT 3.5

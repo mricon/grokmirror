@@ -686,6 +686,51 @@ def test_incremental_adopts_bundles_when_the_state_is_lost(tree: GrokTree) -> No
     assert _bundles(tree) == [fresh['name']]
 
 
+def test_incremental_keeps_the_bundle_clone_bundle_points_at(tree: GrokTree) -> None:
+    """Pruning must not leave clone.bundle pointing at nothing.
+
+    The link only moves when a newer full bundle is published. After a lost
+    state file, the bundle it points at is retired at once, so its prune
+    delay can run out before that happens.
+    """
+    tree.add_repo('test/one.git')
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+    bundledir = tree.root / 'bundles' / 'test' / 'one'
+    link = bundledir / 'clone.bundle'
+    old = link.readlink()
+    (bundledir / '.bundlestate').unlink()
+
+    # The new full bundle is made, but held back by the default publish delay.
+    tree.run_bundle('--incremental', '--prune-delay', '0')
+    assert link.readlink() == old
+    assert link.exists()
+
+    tree.run_bundle('--incremental', '--publish-delay', '0', '--prune-delay', '0')
+    assert link.readlink() != old
+    assert link.exists()
+    assert not (bundledir / old).exists()
+
+
+def test_incremental_sweep_keeps_the_bundle_clone_bundle_points_at(tree: GrokTree) -> None:
+    # The state normally knows the link's target, so the sweep never sees it.
+    # But the promise is about the link, not about the state: whatever
+    # clone.bundle points at stays until the link moves.
+    tree.add_repo('test/one.git')
+    tree.run_manifest()
+    # Held back by the default publish delay, so the link has nowhere to move.
+    tree.run_bundle('--incremental', '--no-clone-bundle')
+    bundledir = tree.root / 'bundles' / 'test' / 'one'
+    target = _leftover(bundledir, '1000000000.bundle', 2 * 86400)
+    link = bundledir / 'clone.bundle'
+    link.symlink_to(target.name)
+
+    tree.run_bundle('--incremental')
+
+    assert link.readlink() == Path(target.name)
+    assert target.exists()
+
+
 def test_incremental_leaves_a_newer_state_version_alone(tree: GrokTree) -> None:
     # Rebuilding from scratch here would unpublish bundles that clients are in
     # the middle of using, so an unreadable state means hands off entirely.
