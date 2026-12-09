@@ -26,6 +26,11 @@ v3.0 (TBD)
   now recorded as retired and deleted after ``--prune-delay``; they also
   used to stay for good. The bundle that ``clone.bundle`` points at is
   never deleted, so the link cannot be left pointing at nothing
+- grok-bundle ``--incremental`` no longer records a bundle when ``git
+  bundle create`` was killed by a signal, for example by the OOM killer.
+  It used to put the missing file on the bundle list and to treat the
+  repository as up to date, so that history was in no bundle until the
+  next full one
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

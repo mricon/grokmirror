@@ -152,7 +152,7 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
     ecode, out, err = grokmirror.run_git_command(
         fullpath, ['for-each-ref', '--format=%(committerdate:unix) %(objectname) %(refname)', 'refs/heads']
     )
-    if ecode > 0:
+    if ecode != 0:
         logger.info('  could not list branches in %s: %s', fullpath, err.strip())
         return BundleRefs([], [])
 
@@ -180,7 +180,7 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
         ecode, out, err = grokmirror.run_git_command(
             fullpath, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/tags']
         )
-        if ecode > 0:
+        if ecode != 0:
             logger.info('  could not list tags in %s: %s', fullpath, err.strip())
             return BundleRefs([], [])
         tags = dict(_parse_oid_refname(out))
@@ -193,7 +193,7 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
             ecode, out, err = grokmirror.run_git_command(
                 fullpath, ['for-each-ref', f'--merged={branch}', '--format=%(objectname) %(refname)', 'refs/tags']
             )
-            if ecode > 0:
+            if ecode != 0:
                 logger.info('  could not list tags merged into %s: %s', branch, err.strip())
                 return BundleRefs([], [])
             tags.update(_parse_oid_refname(out))
@@ -207,6 +207,15 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
     # HEAD is one of the branches, so its tip is already in the list.
     tagnames = sorted(tags)
     return BundleRefs([*branches, *head, *tagnames], [*tips, *(tags[name] for name in tagnames)])
+
+
+def git_failure(ecode: int, err: str) -> str:
+    """Say on one line why git failed.
+
+    A git that is killed by a signal, as the OOM killer does, prints nothing,
+    and the exit code is then all there is to report.
+    """
+    return ' '.join(err.split()) or f'git exited with {ecode}'
 
 
 def revlist_stdin(refs: list[str], exclude: list[str]) -> bytes:
@@ -514,7 +523,7 @@ def present_tips(fullpath: Path, bundlename: str, tips: list[str]) -> list[str]:
     ecode, out, _err = grokmirror.run_git_command(
         fullpath, ['cat-file', '--batch-check=%(objectname)'], stdin=('\n'.join(tips) + '\n').encode()
     )
-    if ecode > 0:
+    if ecode != 0:
         # Let the rev-list that comes next fail and report why.
         return tips
     # A missing object is reported as "<oid> missing", a present one as its id.
@@ -554,7 +563,9 @@ def add_bundle(
         )
         if ecode > 0:
             # The tips are there but git cannot walk from them, so there is
-            # nothing trustworthy to make an increment against.
+            # nothing trustworthy to make an increment against. Only an error
+            # from git says that: a walk killed by a signal (a negative code)
+            # says nothing about the tips, and the increment is still tried.
             logger.info('  full rebuild: %s (%s)', bundlename, ' '.join(err.split()))
             full = True
             exclude = []
@@ -585,8 +596,8 @@ def add_bundle(
         [*git_args, 'bundle', 'create', str(bfile), '--stdin'],
         stdin=revlist_stdin(selected.refs, exclude),
     )
-    if ecode > 0:
-        logger.info('  failed: %s (%s)', bundlename, err.strip())
+    if ecode != 0:
+        logger.info('  failed: %s (%s)', bundlename, git_failure(ecode, err))
         bfile.unlink(missing_ok=True)
         return
 
@@ -750,7 +761,7 @@ def generate_bundles(
             bfprfile.write_text(repofpr, encoding='utf-8')
             logger.debug('Wrote %s into %s', repofpr, bfprfile)
         else:
-            logger.info('  failed: %s (%s)', bundlename, ' '.join(err.split()))
+            logger.info('  failed: %s (%s)', bundlename, git_failure(ecode, err))
 
     return 0
 

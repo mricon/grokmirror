@@ -510,6 +510,64 @@ def test_incremental_copes_with_tips_that_are_gone(tree: GrokTree, tmp_path: Pat
     assert git('rev-parse', 'refs/heads/master', cwd=repo).strip() in from_bundles
 
 
+def _git_killed_on(tmp_path: Path, subcommand: str) -> Path:
+    """A git shim that dies of SIGKILL on one subcommand and delegates the rest."""
+    shim = tmp_path / 'git-killed'
+    shim.write_text(
+        '#!/bin/sh\n'
+        'for a in "$@"; do\n'
+        f'    if [ "$a" = "{subcommand}" ]; then\n'
+        '        kill -9 $$\n'
+        '    fi\n'
+        'done\n'
+        'exec git "$@"\n'
+    )
+    shim.chmod(0o755)
+    return shim
+
+
+@pytest.mark.parametrize(
+    ('subcommand', 'made'),
+    [
+        pytest.param('bundle', False, id='bundle-create'),
+        pytest.param('cat-file', True, id='tip-check'),
+    ],
+)
+def test_incremental_survives_a_killed_git(
+    tree: GrokTree, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subcommand: str, made: bool
+) -> None:
+    """A git that dies of a signal has failed, like one that exits with an error.
+
+    The OOM killer is how a large "git bundle create" usually ends, and a
+    signal shows up as a negative exit code. Taking it for success records a
+    bundle that is not on disk: the list then names a missing file, and the
+    history it should hold is in no bundle until the next full one. A killed
+    tip check must not read as "every tip is gone" either, because that
+    answer costs a full bundle.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    tree.run_manifest()
+    common = ['-v', '--incremental', '--publish-delay', '0']
+    tree.run_bundle(*common)
+    src.commit('second')
+    src.push(repo)
+    tree.run_manifest()
+
+    monkeypatch.setenv('GITBIN', str(_git_killed_on(tmp_path, subcommand)))
+    res = tree.run_bundle(*common)
+    monkeypatch.delenv('GITBIN')
+
+    kinds = [True, False] if made else [True]
+    assert [entry['full'] for entry in _entries(tree)] == kinds
+    assert ('failed: test/one.git' in res.stdout + res.stderr) is not made
+
+    # The next run makes up for it, and the list names only what is on disk.
+    tree.run_bundle(*common)
+    assert [entry['full'] for entry in _entries(tree)] == [True, False]
+    assert _listed(tree) == _bundles(tree)
+
+
 def test_incremental_skips_a_repo_with_no_new_objects(tree: GrokTree) -> None:
     # A moved or deleted ref, or a lightweight tag on a bundled commit, changes
     # the fingerprint without adding an object, and asking git for an empty
