@@ -17,6 +17,14 @@ v3.0 (TBD)
   it. The ``clone.bundle.lock`` that git left behind made every later run
   fail, and nothing was logged. A lock older than a day is now deleted,
   and a failed ``git bundle create`` is logged with git's error
+- grok-bundle ``--incremental`` now deletes what a killed run left in the
+  bundle directory: the ``.lock`` file that git was writing a bundle to,
+  and a bundle that was finished but never recorded. Both used to stay on
+  disk for good, and a lock can be as large as a full bundle. They are
+  deleted once they are older than ``--prune-delay``. When
+  ``.bundlestate`` is missing, the bundles already in the directory are
+  now recorded as retired and deleted after ``--prune-delay``; they also
+  used to stay for good
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

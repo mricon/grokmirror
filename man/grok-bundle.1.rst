@@ -138,11 +138,22 @@ the previous one held.
 Only run one grok-bundle at a time against a given output directory. Each
 repository's state is read at the start of its turn and written back at the
 end, with no locking in between, so two runs sharing ``-o`` overwrite each
-other's bookkeeping and leave bundles on disk that nothing will ever list or
-delete. Guard the invocation with flock(1) if a run can outlast the interval
+other's bookkeeping and leave bundles on disk that nothing will ever list.
+Guard the invocation with flock(1) if a run can outlast the interval
 you schedule it at. Running alongside grok-pull(1) or grok-fsck(1) is fine,
 though: the repositories themselves are only read, and a bundle that loses a
 race with a repack fails and is made again on the next run.
+
+A run that is killed outright (by the OOM killer, for example) can leave
+files behind: the ``.lock`` file that git writes a bundle to, or a finished
+bundle that never made it into ``.bundlestate``. Later runs delete such
+leftovers once they are older than ``--prune-delay``. Only names that
+grok-bundle itself generates are deleted, and nothing is deleted in a
+directory whose ``.bundlestate`` cannot be read.
+
+If ``.bundlestate`` is deleted, the next run starts over with a new full
+bundle. The bundles already in the directory are kept for ``--prune-delay``
+and then deleted, because a CDN may still serve a list that names them.
 
 EXAMPLES
 --------

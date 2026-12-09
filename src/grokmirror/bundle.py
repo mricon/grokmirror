@@ -19,6 +19,8 @@ import argparse
 import json
 import logging
 import os
+import re
+import stat
 import sys
 import time
 from collections.abc import Collection
@@ -45,6 +47,10 @@ CLONE_NAME = 'clone.bundle'
 # No git is still writing a lock this old: a day is far more than the longest
 # bundle takes, and anything younger may belong to a run that is still going.
 STALE_LOCK_AGE = SECONDS_IN_DAY
+
+# The names grok-bundle gives its incremental bundles (see add_bundle()), and
+# the lock git holds while it writes one: the token, then ".lock" or nothing.
+BUNDLE_NAME_RE = re.compile(r'^(\d{10,})\.bundle(\.lock)?$')
 
 # Bumped when the state layout changes in a way this version cannot read. A
 # file claiming any other version is left strictly alone.
@@ -245,22 +251,64 @@ def valid_state(data: dict[str, object]) -> bool:
     return isinstance(bundles, list) and all(valid_entry(entry) for entry in bundles)
 
 
-def read_state(bundledir: Path) -> BundleState | None:
-    """Load a directory's bundle state, or None if it must be left alone."""
+def adopt_bundles(bundledir: Path, state: BundleState, now: int) -> None:
+    """Record the bundles of a directory that lost its state file as retired.
+
+    Nothing says whether a list ever named them, and a CDN may be serving
+    that list still. Retiring them now gives them the same --prune-delay a
+    bundle gets when it leaves the list. Leaving them out of the state would
+    make them leftovers of a killed run, which sweep_leftovers() judges by
+    the age of the file, and these files are usually old.
+
+    Their tokens also keep next_token() above every name already in use.
+    """
+    for path in sorted(bundledir.iterdir()):
+        match = BUNDLE_NAME_RE.match(path.name)
+        if not match or match.group(2):
+            continue
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        state['bundles'].append(
+            {
+                'name': path.name,
+                'token': int(match.group(1)),
+                'created': int(st.st_mtime),
+                'listed': False,
+                'unlisted': now,
+                # Unknown, and it does not matter for a retired bundle.
+                'full': False,
+            }
+        )
+        logger.info('  adopted: %s', path.name)
+
+
+def read_state(bundledir: Path, now: int) -> BundleState | None:
+    """Load a directory's bundle state, or None if it must be left alone.
+
+    A directory without a state file gets a new state, with the bundles
+    already in it adopted as retired (see adopt_bundles()). Nothing is written
+    here: the caller saves the state at the end of its turn.
+    """
     statefile = bundledir / STATE_NAME
     if not statefile.exists():
-        # Either brand new, or the single-bundle layout. Both start from
-        # scratch; an old clone.bundle keeps serving until the first full
-        # bundle of the new layout is published and the link moves onto it.
-        return new_state()
+        # Brand new, the single-bundle layout, or a state file that got lost.
+        # All start from scratch; an old clone.bundle keeps serving until the
+        # first full bundle of the new layout is published and the link moves
+        # onto it.
+        state = new_state()
+        adopt_bundles(bundledir, state, now)
+        return state
     try:
         data = json.loads(statefile.read_text(encoding='utf-8'))
     except (OSError, ValueError) as ex:
         # Starting over here is the one thing we must not do. With no record of
         # which bundles are published, the run would write an empty list --
         # which means deleting the list clients are fetching, with none of the
-        # publication delay that normally protects them -- and strand every
-        # bundle already on disk, since nothing left would ever prune them.
+        # publication delay that normally protects them.
         logger.info('  skipped: %s (cannot read %s: %s)', bundledir, STATE_NAME, ex)
         return None
     if not isinstance(data, dict) or data.get('version') != STATE_VERSION:
@@ -366,6 +414,31 @@ def prune_bundles(bundledir: Path, state: BundleState, now: int, prunedelay: int
             continue
         keep.append(entry)
     state['bundles'] = keep
+
+
+def sweep_leftovers(bundledir: Path, state: BundleState, now: int, prunedelay: int) -> None:
+    """Delete what a killed run left behind: git's lock, or an unrecorded bundle.
+
+    git cannot remove its lock when it is killed outright, and a bundle that
+    was finished just before the state was written has no entry to prune it
+    by. Every run picks a new name, so neither would ever be reused.
+
+    A bundle that is not in the state was never on a list, so its age only
+    has to rule out a run that is still going. --prune-delay is far longer
+    than any run, and using it avoids one more option.
+    """
+    known = {entry['name'] for entry in state['bundles']}
+    for path in sorted(bundledir.iterdir()):
+        if not BUNDLE_NAME_RE.match(path.name) or path.name in known:
+            continue
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or now - st.st_mtime < prunedelay:
+            continue
+        path.unlink(missing_ok=True)
+        logger.info('  stray: %s', path.name)
 
 
 def update_clone_bundle(bundledir: Path, state: BundleState) -> None:
@@ -543,8 +616,8 @@ def generate_bundles(
     # fails and is simply made again on the next run. The bundle directory is
     # the part that is not safe. read_state() and write_state() bracket
     # everything one repository does, so two grok-bundle runs sharing an
-    # output directory lose each other's bookkeeping and leave bundles on disk
-    # with no record to prune them by. Run one at a time.
+    # output directory lose each other's bookkeeping, and sweep_leftovers()
+    # later deletes a bundle that the other run made. Run one at a time.
 
     # load_config_file() guarantees both of these are set
     manifest = grokmirror.read_manifest(config['core']['manifest'])
@@ -585,7 +658,7 @@ def generate_bundles(
             continue
 
         if incremental.enabled:
-            state = read_state(bundledir)
+            state = read_state(bundledir, now)
             if state is None:
                 continue
             if state['fingerprint'] == repofpr:
@@ -608,6 +681,7 @@ def generate_bundles(
             # list last week is only being deleted now.
             promote_bundles(state, now, incremental.publishdelay)
             prune_bundles(bundledir, state, now, incremental.prunedelay)
+            sweep_leftovers(bundledir, state, now, incremental.prunedelay)
             write_bundle_list(bundledir, state)
             if incremental.clonebundle:
                 update_clone_bundle(bundledir, state)

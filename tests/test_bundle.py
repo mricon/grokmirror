@@ -566,18 +566,143 @@ def test_incremental_prunes_retired_bundles(tree: GrokTree) -> None:
     assert len(_bundles(tree)) == 1
 
 
+def _set_age(path: Path, age: int) -> Path:
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def _leftover(bundledir: Path, name: str, age: int) -> Path:
+    """Plant a file the way a killed run would have left it, `age` seconds ago."""
+    path = bundledir / name
+    path.write_text('left by a killed run')
+    return _set_age(path, age)
+
+
+@pytest.mark.parametrize(
+    ('name', 'age', 'deleted'),
+    [
+        pytest.param('1000000000.bundle.lock', 2 * 86400, True, id='old-lock'),
+        pytest.param('1000000000.bundle.lock', 0, False, id='young-lock'),
+        pytest.param('1000000000.bundle', 2 * 86400, True, id='old-bundle'),
+        pytest.param('1000000000.bundle', 0, False, id='young-bundle'),
+    ],
+)
+def test_incremental_sweeps_up_after_a_killed_run(tree: GrokTree, name: str, age: int, deleted: bool) -> None:
+    """What a killed run left behind goes away, but only once it is old.
+
+    A killed git leaves its lock file, and a run killed just after git
+    finished leaves a bundle the state never heard of. Every run picks a new
+    name, so nothing would ever reuse or delete either of them. A young one
+    is left alone, because it may belong to a run that is still going.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    tree.run_manifest()
+    common = ['--incremental', '--publish-delay', '0', '--max-bundles', '1']
+    tree.run_bundle(*common)
+    bundledir = tree.root / 'bundles' / 'test' / 'one'
+    # The state is what protects a bundle, however old the file is.
+    first = _set_age(bundledir / _bundles(tree)[0], 2 * 86400)
+    stray = _leftover(bundledir, name, age)
+
+    src.commit('second')
+    src.push(repo)
+    tree.run_manifest()
+    res = tree.run_bundle('-v', *common)
+
+    assert stray.exists() is not deleted
+    assert (f'stray: {name}' in res.stdout + res.stderr) is deleted
+    # The run did its normal work around the leftover: a new full bundle is
+    # listed, and the one it retired waits out its prune delay.
+    names = [entry['name'] for entry in _entries(tree)]
+    assert len(names) == 2
+    assert name not in names
+    assert first.exists()
+    assert _listed(tree) == [names[-1]]
+
+
+def test_incremental_sweep_only_takes_its_own_leftovers(tree: GrokTree) -> None:
+    # The directory is published and may hold files that are not ours. Only a
+    # name that grok-bundle itself generates is ever a leftover.
+    tree.add_repo('test/one.git')
+    tree.run_manifest()
+    bundledir = tree.root / 'bundles' / 'test' / 'one'
+    bundledir.mkdir(parents=True)
+    names = [
+        'clone.bundle',
+        'clone.bundle.lock',
+        'notes.bundle',
+        'notes.bundle.lock',
+        '123.bundle',
+        '123.bundle.lock',
+        '1000000000.bundle.tmp',
+        '.fingerprint',
+    ]
+    for name in names:
+        _leftover(bundledir, name, 2 * 86400)
+    # A stray bundle of our own, to prove the sweep ran in a state that
+    # was read from disk.
+    tree.run_bundle('--incremental', '--no-clone-bundle')
+    stray = _leftover(bundledir, '1000000000.bundle', 2 * 86400)
+    tree.run_bundle('--incremental', '--no-clone-bundle')
+
+    assert not stray.exists()
+    assert [name for name in names if not (bundledir / name).exists()] == []
+
+
+def test_incremental_adopts_bundles_when_the_state_is_lost(tree: GrokTree) -> None:
+    """Bundles that outlive their state file get the normal prune delay.
+
+    A CDN may still serve a list that names them, and nothing on disk says
+    since when it has not. So they are recorded as retired at that moment,
+    and not swept as leftovers, which would go by the age of the file.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    tree.run_manifest()
+    common = ['--incremental', '--publish-delay', '0']
+    tree.run_bundle(*common)
+    bundledir = tree.root / 'bundles' / 'test' / 'one'
+    old = _set_age(bundledir / _bundles(tree)[0], 30 * 86400)
+    (bundledir / '.bundlestate').unlink()
+
+    src.commit('second')
+    src.push(repo)
+    tree.run_manifest()
+    # The second run reads a state from disk, and must not sweep the bundle.
+    for _ in range(2):
+        tree.run_bundle(*common)
+        assert old.exists()
+
+    adopted, fresh = _entries(tree)
+    assert adopted['name'] == old.name
+    assert adopted['unlisted'] is not None
+    assert fresh['full'] is True
+    assert fresh['token'] > adopted['token']
+    assert _listed(tree) == [fresh['name']]
+
+    tree.run_bundle(*common, '--prune-delay', '0')
+    assert _bundles(tree) == [fresh['name']]
+
+
 def test_incremental_leaves_a_newer_state_version_alone(tree: GrokTree) -> None:
     # Rebuilding from scratch here would unpublish bundles that clients are in
     # the middle of using, so an unreadable state means hands off entirely.
+    # That includes leftovers, however old: without the state, nothing says
+    # what they are.
     tree.add_repo('test/one.git')
     tree.run_manifest()
     bundledir = tree.root / 'bundles' / 'test' / 'one'
     bundledir.mkdir(parents=True)
     (bundledir / '.bundlestate').write_text('{"version": 99}')
-    res = tree.run_bundle('-v', '--incremental', '--publish-delay', '0')
+    leftovers = ['1000000000.bundle', '1000000001.bundle.lock']
+    for name in leftovers:
+        _leftover(bundledir, name, 2 * 86400)
+    res = tree.run_bundle('-v', '--incremental', '--publish-delay', '0', '--prune-delay', '0')
 
     assert 'unknown state version' in res.stdout + res.stderr
-    assert _bundles(tree) == []
+    assert sorted(p.name for p in bundledir.iterdir()) == ['.bundlestate', *leftovers]
 
 
 @pytest.mark.parametrize(
