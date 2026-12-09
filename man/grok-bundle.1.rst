@@ -25,6 +25,12 @@ themselves.
 This command will generate clone.bundle files in a hierarchy expected by
 repo. You can then sync the output directory to a CDN service.
 
+git writes each bundle to ``clone.bundle.lock`` first. A run that is killed
+outright (by the OOM killer, for example) can leave that file behind, and
+git then refuses to write the bundle again. grok-bundle deletes such a lock
+once it is a day old. Until then, each run keeps the old ``clone.bundle``
+and logs git's error.
+
 OPTIONS
 -------
 

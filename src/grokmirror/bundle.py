@@ -39,6 +39,13 @@ STATE_NAME = '.bundlestate'
 LIST_NAME = 'bundle-list'
 CLONE_NAME = 'clone.bundle'
 
+# git writes a bundle to <name>.lock and renames it when it is complete. It
+# removes the lock when it fails, but not when it is killed outright, and
+# then every later "git bundle create" for that name dies on the leftover.
+# No git is still writing a lock this old: a day is far more than the longest
+# bundle takes, and anything younger may belong to a run that is still going.
+STALE_LOCK_AGE = SECONDS_IN_DAY
+
 # Bumped when the state layout changes in a way this version cannot read. A
 # file claiming any other version is left strictly alone.
 STATE_VERSION = 1
@@ -509,6 +516,18 @@ def add_bundle(
     state['tips'] = selected.tips
 
 
+def remove_stale_lock(bfile: Path, now: int) -> None:
+    """Delete the lock a killed git left behind for this bundle, if it is old."""
+    lockfile = bfile.with_name(f'{bfile.name}.lock')
+    try:
+        age = now - lockfile.lstat().st_mtime
+    except FileNotFoundError:
+        return
+    if age >= STALE_LOCK_AGE:
+        lockfile.unlink(missing_ok=True)
+        logger.info('  stale lock removed: %s', lockfile)
+
+
 def generate_bundles(
     config: grokmirror.GrokConfigParser,
     outdir: str,
@@ -596,7 +615,7 @@ def generate_bundles(
             continue
 
         # Do we have a bundle file already?
-        bfile = bundledir / 'clone.bundle'
+        bfile = bundledir / CLONE_NAME
         bfprfile = bundledir / '.fingerprint'
         logger.debug('Looking for %s', bfile)
         if bfile.exists():
@@ -632,11 +651,16 @@ def generate_bundles(
 
         logger.debug('Full git args: %s', fullargs)
         logger.info(' generate: %s', bfile)
-        ecode, _out, _err = grokmirror.run_git_command(fullpath, fullargs, stdin=bundle_stdin)
+        # Every run writes to this one name, so a leftover lock would stop
+        # the bundle from ever being refreshed again.
+        remove_stale_lock(bfile, now)
+        ecode, _out, err = grokmirror.run_git_command(fullpath, fullargs, stdin=bundle_stdin)
 
         if ecode == 0:
             bfprfile.write_text(repofpr, encoding='utf-8')
             logger.debug('Wrote %s into %s', repofpr, bfprfile)
+        else:
+            logger.info('  failed: %s (%s)', bundlename, ' '.join(err.split()))
 
     return 0
 

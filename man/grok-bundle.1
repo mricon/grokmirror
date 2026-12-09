@@ -46,6 +46,12 @@ themselves.
 .sp
 This command will generate clone.bundle files in a hierarchy expected by
 repo. You can then sync the output directory to a CDN service.
+.sp
+git writes each bundle to \fBclone.bundle.lock\fP first. A run that is killed
+outright (by the OOM killer, for example) can leave that file behind, and
+git then refuses to write the bundle again. grok\-bundle deletes such a lock
+once it is a day old. Until then, each run keeps the old \fBclone.bundle\fP
+and logs git\(aqs error.
 .SH OPTIONS
 .INDENT 0.0
 .INDENT 3.5

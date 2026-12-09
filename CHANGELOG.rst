@@ -12,6 +12,11 @@ v3.0 (TBD)
   deleted branch or tag has been pruned from the repository. The next
   increment starts from the tips that are left, and a full bundle is
   only made when none are
+- grok-bundle without ``--incremental`` no longer stops refreshing a
+  ``clone.bundle`` for good after a run was killed while git was writing
+  it. The ``clone.bundle.lock`` that git left behind made every later run
+  fail, and nothing was logged. A lock older than a day is now deleted,
+  and a failed ``git bundle create`` is logged with git's error
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

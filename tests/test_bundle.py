@@ -111,6 +111,46 @@ def test_include_globbing(tree: GrokTree) -> None:
     assert not (tree.root / 'bundles' / 'other' / 'two' / 'clone.bundle').exists()
 
 
+@pytest.mark.parametrize(
+    ('lock_age', 'refreshed'),
+    [
+        pytest.param(2 * 86400, True, id='stale-lock'),
+        pytest.param(0, False, id='fresh-lock'),
+    ],
+)
+def test_a_leftover_lock_does_not_stop_updates_for_good(tree: GrokTree, lock_age: int, refreshed: bool) -> None:
+    """A lock left by a killed run must not freeze clone.bundle silently.
+
+    git writes a bundle to clone.bundle.lock first, and cannot remove it when
+    it is killed outright (the OOM killer, a reboot). Every later run then
+    fails on the lock. An old lock belongs to no running git, so it has to
+    go. A young one may be a run that is still writing, so it stays, but the
+    failure has to show in the log.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    tree.run_manifest()
+    tree.run_bundle()
+    bundle = tree.root / 'bundles' / 'test' / 'one' / 'clone.bundle'
+    before = bundle.read_bytes()
+
+    src.commit('second')
+    src.push(repo)
+    tree.run_manifest()
+    lock = bundle.parent / 'clone.bundle.lock'
+    lock.write_text('left by a killed run')
+    stamp = time.time() - lock_age
+    os.utime(lock, (stamp, stamp))
+    res = tree.run_bundle('-v')
+
+    assert (bundle.read_bytes() != before) is refreshed
+    assert lock.exists() is not refreshed
+    if not refreshed:
+        output = res.stdout + res.stderr
+        assert 'failed: test/one.git' in output
+        assert 'clone.bundle.lock' in output
+
+
 def test_maxsize_skips_larger_repos(tree: GrokTree) -> None:
     tree.add_repo('test/one.git')
     tree.run_manifest()
