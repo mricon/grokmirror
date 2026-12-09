@@ -8,6 +8,10 @@ v3.0 (TBD)
   bundle. Increments now hold only what earlier bundles lack. A new
   annotated tag on an old commit now gets an increment of its own, instead
   of waiting for the next full bundle
+- grok-bundle ``--incremental`` no longer cuts a full bundle when a
+  deleted branch or tag has been pruned from the repository. The next
+  increment starts from the tips that are left, and a full bundle is
+  only made when none are
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

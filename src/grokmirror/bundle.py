@@ -405,6 +405,30 @@ def next_token(state: BundleState, now: int) -> int:
     return max(now, max(tokens) + 1)
 
 
+def present_tips(fullpath: Path, bundlename: str, tips: list[str]) -> list[str]:
+    """Leave out the recorded tips whose objects are gone from the repository.
+
+    A deleted branch or tag takes its objects with it at the next prune. The
+    tips that are left are still a valid base for an increment, because
+    clients got their history from earlier bundles. History that only the
+    gone tips reached, and that a ref still reaches, goes into the increment
+    again.
+    """
+    if not tips:
+        return tips
+    ecode, out, _err = grokmirror.run_git_command(
+        fullpath, ['cat-file', '--batch-check=%(objectname)'], stdin=('\n'.join(tips) + '\n').encode()
+    )
+    if ecode > 0:
+        # Let the rev-list that comes next fail and report why.
+        return tips
+    # A missing object is reported as "<oid> missing", a present one as its id.
+    present = [line for line in out.splitlines() if ' ' not in line]
+    if len(present) < len(tips):
+        logger.info('  dropped: %s (%d of %d previous tips gone)', bundlename, len(tips) - len(present), len(tips))
+    return present
+
+
 def add_bundle(
     fullpath: Path,
     bundledir: Path,
@@ -424,17 +448,19 @@ def add_bundle(
         return
 
     full = needs_full_bundle(state, maxbundles)
-    exclude = [] if full else state['tips']
+    exclude = [] if full else present_tips(fullpath, bundlename, state['tips'])
+    if not full and not exclude:
+        logger.info('  full rebuild: %s (previous tips are gone)', bundlename)
+        full = True
 
     if not full:
-        ecode, out, _err = grokmirror.run_git_command(
+        ecode, out, err = grokmirror.run_git_command(
             fullpath, ['rev-list', '--count', '--objects', '--stdin'], stdin=revlist_stdin(selected.refs, exclude)
         )
         if ecode > 0:
-            # The recorded tips are not in the repository any more, so there is
-            # nothing to make an increment against. Tags are among the tips, so
-            # deleting one and pruning its objects ends up here as well.
-            logger.info('  full rebuild: %s (previous tips are gone)', bundlename)
+            # The tips are there but git cannot walk from them, so there is
+            # nothing trustworthy to make an increment against.
+            logger.info('  full rebuild: %s (%s)', bundlename, ' '.join(err.split()))
             full = True
             exclude = []
         elif out.strip() == '0':

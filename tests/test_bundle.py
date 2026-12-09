@@ -427,6 +427,49 @@ def test_incremental_bundles_a_new_tag_on_an_old_commit(tree: GrokTree) -> None:
     assert _bundle_heads(_newest_bundle(tree)) == ['refs/tags/v1']
 
 
+@pytest.mark.parametrize(
+    'none_left',
+    [
+        pytest.param(False, id='tag-deleted'),
+        pytest.param(True, id='history-rewritten'),
+    ],
+)
+def test_incremental_copes_with_tips_that_are_gone(tree: GrokTree, tmp_path: Path, none_left: bool) -> None:
+    """A tip whose objects were pruned is no reason to start over.
+
+    Clients got the history of every recorded tip from earlier bundles, so
+    the tips that are left are still a valid base. A full bundle is only
+    needed when none are left, and for a large repository it is the most
+    expensive job grok-bundle runs.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    _tag_off_branch(src, 'side', repo)
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+
+    tagged = git('rev-parse', 'side^{commit}', cwd=repo).strip()
+    git('tag', '-d', 'side', cwd=repo)
+    if none_left:
+        tree.source('other').push(repo, '+HEAD:refs/heads/master')
+    else:
+        src.commit('second')
+        src.push(repo)
+    git('gc', '-q', '--prune=now', cwd=repo)
+    assert subprocess.run(['git', 'cat-file', '-e', tagged], cwd=repo, check=False).returncode != 0
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+
+    assert [entry['full'] for entry in _entries(tree)] == [True, none_left]
+    # A client still has to get the newest branch tip from the bundles alone,
+    # whichever kind the second one is.
+    listuri = (tree.root / 'bundles' / 'test' / 'one' / 'bundle-list').as_uri()
+    dest = tmp_path / 'cloned'
+    git('clone', f'--bundle-uri={listuri}', str(repo), str(dest))
+    from_bundles = git('for-each-ref', '--format=%(objectname)', 'refs/bundles', cwd=dest).split()
+    assert git('rev-parse', 'refs/heads/master', cwd=repo).strip() in from_bundles
+
+
 def test_incremental_skips_a_repo_with_no_new_objects(tree: GrokTree) -> None:
     # A moved or deleted ref, or a lightweight tag on a bundled commit, changes
     # the fingerprint without adding an object, and asking git for an empty
