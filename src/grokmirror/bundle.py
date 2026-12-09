@@ -80,7 +80,12 @@ NO_INCREMENTAL = IncrementalOpts()
 
 
 class BundleRefs(NamedTuple):
-    """The refs going into a bundle, and the branch tips among them."""
+    """The refs going into a bundle, and the object ids they point at.
+
+    The next increment is cut against tips, so it has to name everything this
+    bundle reached: a branch tip alone would leave out history that only a tag
+    reaches, and every later increment would carry it again.
+    """
 
     refs: list[str]
     tips: list[str]
@@ -100,6 +105,16 @@ def get_repo_size(fullpath: grokmirror.StrPath) -> int:
     return reposize
 
 
+def _parse_oid_refname(out: str) -> list[tuple[str, str]]:
+    """Split "%(objectname) %(refname)" output into (refname, oid) pairs."""
+    pairs = []
+    for line in out.splitlines():
+        oid, _sep, refname = line.partition(' ')
+        if oid and refname:
+            pairs.append((refname, oid))
+    return pairs
+
+
 def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> BundleRefs:
     """Pick the refs to bundle, leaving out branches nobody maintains any more.
 
@@ -113,6 +128,9 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
     HEAD comes along when it points at a branch that survived, because it is
     what "git clone" checks out: a bundle without it clones into an empty
     working tree unless the client's init.defaultBranch happens to match.
+
+    tips holds the object id of every ref in refs, annotated tags as the tag
+    object, which rev-list peels when it excludes one.
 
     Returns empty lists when nothing qualifies, which the caller treats the
     same way as a repository with no refs at all.
@@ -146,24 +164,26 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
         # Nothing was dropped, so no tag can drag a retired branch back in and
         # the walks below would only be confirming that. Worth skipping: they
         # cost one traversal per branch, and this is the 116-branch case.
-        ecode, out, err = grokmirror.run_git_command(fullpath, ['for-each-ref', '--format=%(refname)', 'refs/tags'])
+        ecode, out, err = grokmirror.run_git_command(
+            fullpath, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/tags']
+        )
         if ecode > 0:
             logger.info('  could not list tags in %s: %s', fullpath, err.strip())
             return BundleRefs([], [])
-        tags = set(out.split())
+        tags = dict(_parse_oid_refname(out))
     else:
         # One reachability walk per surviving branch. That is the entire cost
         # of the filter: it scales with the number of branches kept, not with
         # the number of tags the repository has.
-        tags = set()
+        tags = {}
         for branch in branches:
             ecode, out, err = grokmirror.run_git_command(
-                fullpath, ['for-each-ref', f'--merged={branch}', '--format=%(refname)', 'refs/tags']
+                fullpath, ['for-each-ref', f'--merged={branch}', '--format=%(objectname) %(refname)', 'refs/tags']
             )
             if ecode > 0:
                 logger.info('  could not list tags merged into %s: %s', branch, err.strip())
                 return BundleRefs([], [])
-            tags.update(out.split())
+            tags.update(_parse_oid_refname(out))
 
     # A detached HEAD has nothing to name here, and a HEAD pointing at a branch
     # the age filter dropped has to stay out -- naming it would pull that whole
@@ -171,7 +191,9 @@ def select_refs(fullpath: grokmirror.StrPath, maxrefage: int, now: int) -> Bundl
     ecode, out, _err = grokmirror.run_git_command(fullpath, ['symbolic-ref', '--quiet', 'HEAD'])
     head = ['HEAD'] if ecode == 0 and out in branches else []
 
-    return BundleRefs([*branches, *head, *sorted(tags)], tips)
+    # HEAD is one of the branches, so its tip is already in the list.
+    tagnames = sorted(tags)
+    return BundleRefs([*branches, *head, *tagnames], [*tips, *(tags[name] for name in tagnames)])
 
 
 def revlist_stdin(refs: list[str], exclude: list[str]) -> bytes:
@@ -406,19 +428,23 @@ def add_bundle(
 
     if not full:
         ecode, out, _err = grokmirror.run_git_command(
-            fullpath, ['rev-list', '--count', '--stdin'], stdin=revlist_stdin(selected.refs, exclude)
+            fullpath, ['rev-list', '--count', '--objects', '--stdin'], stdin=revlist_stdin(selected.refs, exclude)
         )
         if ecode > 0:
             # The recorded tips are not in the repository any more, so there is
-            # nothing to make an increment against.
+            # nothing to make an increment against. Tags are among the tips, so
+            # deleting one and pruning its objects ends up here as well.
             logger.info('  full rebuild: %s (previous tips are gone)', bundlename)
             full = True
             exclude = []
         elif out.strip() == '0':
             # A fingerprint also changes when a ref is deleted or moved back,
-            # neither of which adds a commit. Record where we are and move on,
+            # neither of which adds an object. Record where we are and move on,
             # rather than asking git for an empty bundle every run from now on.
-            logger.info('  no new commits: %s', bundlename)
+            # Count objects, not commits: a new annotated tag on an old commit
+            # adds only the tag object, and once its id is recorded as a tip, no
+            # increment includes it until the next full bundle.
+            logger.info('  no new objects: %s', bundlename)
             state['fingerprint'] = repofpr
             state['tips'] = selected.tips
             return

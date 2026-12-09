@@ -1,6 +1,13 @@
 v3.0 (TBD)
 ----------
 - Require Python 3.9 or newer
+- grok-bundle ``--incremental`` without ``--max-ref-age`` made every
+  incremental bundle much larger than needed when a repository had tags
+  that no branch reaches. Each increment carried all the history of those
+  tags again, so a client downloaded and indexed it once per listed
+  bundle. Increments now hold only what earlier bundles lack. A new
+  annotated tag on an old commit now gets an increment of its own, instead
+  of waiting for the next full bundle
 - grok-pi-piper now pipes every message in a new public-inbox epoch.
   It used to start a new epoch at its latest message, as if the inbox
   were new, so the consumer lost all mail that reached the epoch before

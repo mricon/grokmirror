@@ -126,8 +126,8 @@ new full bundle and lets the rest age out.
 
 ``--revlistargs`` does not apply in this mode. The ref set is always explicit
 -- every branch and tag, or what ``--max-ref-age`` leaves of them -- because
-each incremental bundle has to be built against the exact branch tips the
-previous one ended at.
+each incremental bundle has to be built against the exact tips of the refs
+the previous one held.
 
 Only run one grok-bundle at a time against a given output directory. Each
 repository's state is read at the start of its turn and written back at the

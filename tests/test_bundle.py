@@ -14,7 +14,7 @@ import pytest
 
 from grokmirror.bundle import BundleState, promote_bundles
 
-from support import GrokTree, git
+from support import GrokTree, Source, git
 
 pytestmark = pytest.mark.slow
 
@@ -347,9 +347,90 @@ def test_incremental_adds_a_second_bundle_for_new_commits(tree: GrokTree) -> Non
     assert kinds == [True, False]
 
 
-def test_incremental_skips_a_repo_with_no_new_commits(tree: GrokTree) -> None:
-    # A moved or deleted ref changes the fingerprint without adding a commit,
-    # and asking git for an empty bundle would just fail every run from then on.
+def _tag_off_branch(src: Source, name: str, dest: Path) -> None:
+    """Push an annotated tag on a commit that no branch reaches."""
+    src.commit(f'only on {name}')
+    git('tag', '-a', '-m', name, name, cwd=src.path)
+    git('reset', '-q', '--hard', 'HEAD~1', cwd=src.path)
+    src.push(dest, f'refs/tags/{name}:refs/tags/{name}')
+
+
+def _newest_bundle(tree: GrokTree, gitdir: str = 'test/one') -> Path:
+    # Names are zero-padded creation tokens, so they sort in creation order.
+    return tree.root / 'bundles' / gitdir / _bundles(tree, gitdir)[-1]
+
+
+def _bundle_heads(bundle: Path) -> list[str]:
+    return [line.split()[1] for line in git('bundle', 'list-heads', str(bundle)).splitlines()]
+
+
+def _bundle_object_count(bundle: Path) -> int:
+    """The number of objects the bundle actually carries.
+
+    Read from the pack header, because the pack is thin: git cannot index it
+    on its own, and indexing it against a repository adds that repository's
+    delta bases to the count.
+    """
+    data = bundle.read_bytes()
+    pack = data[data.index(b'\n\n') + 2 :]
+    assert pack[:4] == b'PACK'
+    return int.from_bytes(pack[8:12], 'big')
+
+
+@pytest.mark.parametrize(
+    'tag_is_new',
+    [
+        pytest.param(False, id='tag-already-bundled'),
+        pytest.param(True, id='tag-added-since'),
+    ],
+)
+def test_incremental_bundles_only_what_the_last_bundle_lacks(tree: GrokTree, tag_is_new: bool) -> None:
+    """An increment holds what is new, whether a branch or a tag reaches it.
+
+    Without --max-ref-age every tag is bundled, including tags that no branch
+    reaches. If the next increment is cut against the branch tips alone, it
+    carries that history again, and so does every increment after it.
+    """
+    src = tree.source()
+    repo = tree.add_repo('test/one.git', source=src)
+    if not tag_is_new:
+        _tag_off_branch(src, 'side', repo)
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+    bundled = git('for-each-ref', '--format=%(objectname)', cwd=repo).split()
+
+    src.commit('second')
+    src.push(repo)
+    if tag_is_new:
+        _tag_off_branch(src, 'side', repo)
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+
+    increment = _newest_bundle(tree)
+    assert ('refs/tags/side' in _bundle_heads(increment)) is tag_is_new
+    expected = git('rev-list', '--objects', '--all', '--not', *bundled, cwd=repo).splitlines()
+    assert _bundle_object_count(increment) == len(expected)
+
+
+def test_incremental_bundles_a_new_tag_on_an_old_commit(tree: GrokTree) -> None:
+    # The tag object is new even though its commit is not. Once its id is
+    # recorded as a tip, no increment includes it any more, so skipping this
+    # run would keep it out of every bundle until the next full one.
+    tree.add_repo('test/one.git')
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+    git('tag', '-a', '-m', 'v1', 'v1', cwd=tree.toplevel / 'test' / 'one.git')
+    tree.run_manifest()
+    tree.run_bundle('--incremental', '--publish-delay', '0')
+
+    assert len(_bundles(tree)) == 2
+    assert _bundle_heads(_newest_bundle(tree)) == ['refs/tags/v1']
+
+
+def test_incremental_skips_a_repo_with_no_new_objects(tree: GrokTree) -> None:
+    # A moved or deleted ref, or a lightweight tag on a bundled commit, changes
+    # the fingerprint without adding an object, and asking git for an empty
+    # bundle would just fail every run from then on.
     tree.add_repo('test/one.git')
     tree.run_manifest()
     tree.run_bundle('--incremental', '--publish-delay', '0')
@@ -357,7 +438,7 @@ def test_incremental_skips_a_repo_with_no_new_commits(tree: GrokTree) -> None:
     tree.run_manifest()
     res = tree.run_bundle('-v', '--incremental', '--publish-delay', '0')
 
-    assert 'no new commits' in res.stdout + res.stderr
+    assert 'no new objects' in res.stdout + res.stderr
     assert len(_bundles(tree)) == 1
 
 
@@ -477,18 +558,22 @@ def test_incremental_bundle_list_clones(tree: GrokTree, tmp_path: Path) -> None:
     # The end-to-end check: git itself has to accept the list we write, and the
     # bundles named in it have to be enough to build the repository from.
     src = tree.source()
-    tree.add_repo('test/one.git', source=src)
+    repo = tree.add_repo('test/one.git', source=src)
+    # Clients need its history from the full bundle only, never from an
+    # increment cut against it.
+    _tag_off_branch(src, 'side', repo)
     tree.run_manifest()
     tree.run_bundle('--incremental', '--publish-delay', '0')
 
     src.commit('second')
-    src.push(tree.toplevel / 'test' / 'one.git')
+    src.push(repo)
     tree.run_manifest()
     tree.run_bundle('--incremental', '--publish-delay', '0')
 
     listuri = (tree.root / 'bundles' / 'test' / 'one' / 'bundle-list').as_uri()
     dest = tmp_path / 'cloned'
     git('clone', f'--bundle-uri={listuri}', str(tree.toplevel / 'test' / 'one.git'), str(dest))
-    assert git('rev-parse', 'HEAD', cwd=dest) == git('rev-parse', 'HEAD', cwd=tree.toplevel / 'test' / 'one.git')
+    assert git('rev-parse', 'HEAD', cwd=dest) == git('rev-parse', 'HEAD', cwd=repo)
+    assert git('rev-parse', 'side^{commit}', cwd=dest) == git('rev-parse', 'side^{commit}', cwd=repo)
     # Downloaded, not fetched: the bundles are what filled the object database.
     assert git('for-each-ref', '--format=%(refname)', 'refs/bundles', cwd=dest).strip()
