@@ -54,7 +54,6 @@ dev = [
     # Only needed so the type checkers can see contrib/pubsubv1.py, which is an
     # optional listener frontend and not a grokmirror runtime dependency.
     "falcon",
-    "mypy",
     "pyright",
     "pytest",
     # The repo-fixture tests spend most of their time waiting on git and on
@@ -77,28 +76,6 @@ version = { attr = "grokmirror.VERSION" }
 testpaths = ["tests"]
 addopts = "--tb=short -n auto --dist worksteal"
 
-[tool.mypy]
-# Not yet `strict = true`, but every function in the tree is annotated now and
-# no bare `dict`/`list`/`Queue` annotations are left, so disallow_untyped_defs,
-# disallow_untyped_calls and disallow_any_generics all apply to the whole tree.
-# See the top of ci.sh for the plan.
-# python_version is deliberately unset: mypy no longer accepts a 3.9 target, so
-# it checks against whatever interpreter it runs under. ruff, pyright and ty are
-# all still pinned to py39, and ci-matrix.sh actually runs the tests on 3.9.
-#
-# The src layout keeps stray copies of the package out of mypy's way, but a
-# build/ tree left behind by an older build backend would still collide with
-# src/grokmirror and make mypy refuse to check anything at all.
-exclude = ['^build/']
-check_untyped_defs = true
-warn_unused_configs = true
-warn_redundant_casts = true
-warn_unused_ignores = true
-no_implicit_optional = true
-disallow_untyped_defs = true
-disallow_untyped_calls = true
-disallow_any_generics = true
-
 [tool.pyright]
 # pyright automatically ignores virtual environments and other directories, but
 # once we specify `exclude`, we're on our own. The matrix in ci-matrix.sh
@@ -107,6 +84,9 @@ disallow_any_generics = true
 exclude = [".venv*"]
 pythonVersion = "3.9"
 typeCheckingMode = "standard"
+# A bare `dict` or `list` hides its contents from every checker. Neither
+# `standard` mode nor ty's default rules report it, so turn it on by itself.
+reportMissingTypeArgument = "error"
 
 [tool.ty.rules]
 # `all = "error"` (as in liblore) once the annotation backlog is paid down.
@@ -121,6 +101,9 @@ line-length = 120
 preview = true
 explicit-preview-rules = true
 extend-select = [
+    # Every function in the tree is annotated, and this keeps it that way:
+    # ty and pyright both skip checking what is not annotated.
+    "ANN",
     "ARG",
     "B", # bugbear: likely bugs and design problems (includes B904)
     "EM",
@@ -138,6 +121,8 @@ extend-select = [
     "TRY", # tryceratops: exception handling antipatterns
 ]
 ignore = [
+    # Any is sometimes the honest type, e.g. for **kwargs passed straight through.
+    "ANN401", # any-type
     # The exception-message rules all want the same thing at ~60 raise sites:
     # either a `msg = f'...'` temporary before every raise, or the message text
     # moved into the exception class. Neither buys anything here. The messages

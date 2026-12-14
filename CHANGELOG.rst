@@ -326,7 +326,7 @@ v3.0 (TBD)
 - The contrib pubsub v1 listener works again, and now requires falcon
   3.0 or newer; it also reads the request body in a way that does not
   depend on WSGI server internals
-- Development: the tree is checked with ruff, mypy, ty and pyright; run
+- Development: the tree is checked with ruff, ty and pyright; run
   ./ci.sh before committing and ./ci-matrix.sh before releases
 
 v2.0.9 (2021-07-13)

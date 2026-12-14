@@ -7,13 +7,12 @@ set -eu
 #
 # Ratchet status: all of these are green and should stay that way. grokmirror
 # predates type annotations, so the type checkers are not yet at the `strict`
-# used elsewhere: mypy now requires annotations on every function and forbids
-# bare generics and untyped calls (disallow_untyped_defs, disallow_any_generics,
-# disallow_untyped_calls) but not yet the rest of `strict`, pyright runs at
-# `standard`, and ty at its default rules. Keep tightening in pyproject.toml;
-# the goal is `mypy --strict` / pyright `strict` / ty `all = "error"`. Prefer
-# real annotations over suppressions when tightening: annotating a single
-# parameter is what turned up several of the crashes fixed in this tree.
+# used elsewhere: ruff's ANN rules require annotations on every function,
+# pyright runs at `standard` plus a ban on bare generics, and ty at its default
+# rules. Keep tightening in pyproject.toml; the goal is pyright `strict` and ty
+# `all = "error"`. Prefer real annotations over suppressions when tightening:
+# annotating a single parameter is what turned up several of the crashes fixed
+# in this tree.
 
 # --locked fails rather than re-resolving, so a pyproject.toml edit that was
 # not followed by `uv lock` is caught here instead of silently giving this run
@@ -25,6 +24,5 @@ uv sync --all-groups --locked
 uv run ruff format --check
 uv run ruff check
 uv run ty check
-uv run mypy .
 uv run pyright
 uv run pytest --durations=0

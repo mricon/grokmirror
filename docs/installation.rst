@@ -69,7 +69,7 @@ For hacking on grokmirror itself, use `uv <https://docs.astral.sh/uv/>`_:
    uv sync
 
 This creates a ``.venv`` with the development dependencies -- pytest,
-mypy, pyright, and ruff. See :doc:`contributing` for how to run the test
+ty, pyright, and ruff. See :doc:`contributing` for how to run the test
 suite.
 
 Creating the Mirror User
