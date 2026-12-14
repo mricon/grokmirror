@@ -53,6 +53,11 @@ OPTIONS
                         When finding git dirs, ignore these paths (can be used
                         multiple times, accepts shell-style globbing)
   -o, --fetch-objstore  Fetch updates into objstore repo (if used)
+  --fix-dangling-head   When HEAD points at a branch that does not
+                        exist, point it at the only branch there is,
+                        or else at main or master. With any other
+                        set of branches, HEAD is left alone and a
+                        warning is logged
   -v, --verbose         Be verbose and tell us what you are doing
   --config-check        Check the configuration file and exit, reporting
                         every problem found

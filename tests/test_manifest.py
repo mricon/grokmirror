@@ -234,3 +234,71 @@ def test_manifest_with_no_directory_component(tree: GrokTree) -> None:
     tree.run('grok-manifest', '-m', 'manifest.js.gz', '-t', str(tree.toplevel), cwd=tree.root)
 
     assert sorted(tree.read_manifest(tree.root / 'manifest.js.gz')) == ['/test/one.git']
+
+
+def make_repo_with_branches(tree: GrokTree, gitdir: str, branches: tuple[str, ...], head: str) -> Path:
+    """A bare repository holding `branches`, with HEAD pointing at `head`.
+
+    `head` need not be one of the branches. That is the whole point: hosting
+    software creates a repository with HEAD at its own default branch name
+    before anything is pushed, and nothing moves it if the maintainer then
+    pushes a branch with a different name.
+    """
+    repo = tree.add_empty_repo(gitdir)
+    source = tree.source()
+    for branch in branches:
+        source.push(repo, f'HEAD:refs/heads/{branch}')
+    git('symbolic-ref', 'HEAD', f'refs/heads/{head}', cwd=repo)
+    return repo
+
+
+@pytest.mark.parametrize(
+    ('branches', 'head', 'expected'),
+    [
+        # The case that started it all: created with master, pushed as main.
+        pytest.param(('main',), 'master', 'main', id='only-main'),
+        pytest.param(('master',), 'main', 'master', id='only-master'),
+        # A clone checks out the only branch anyway, so HEAD might as well say so.
+        pytest.param(('for-next',), 'master', 'for-next', id='only-branch'),
+        pytest.param(('for-next', 'main'), 'master', 'main', id='main-among-others'),
+        pytest.param(('for-next', 'master'), 'main', 'master', id='master-among-others'),
+        pytest.param(('master', 'main'), 'trunk', 'main', id='main-wins-over-master'),
+        # No obvious choice: guessing wrong is worse than leaving it to a human.
+        pytest.param(('fixes', 'for-next'), 'master', 'master', id='ambiguous'),
+        # HEAD is fine, whatever else is there.
+        pytest.param(('main', 'master'), 'master', 'master', id='valid-head'),
+        # Nothing pushed yet, so there is nothing to point at.
+        pytest.param((), 'master', 'master', id='empty-repo'),
+    ],
+)
+def test_fix_dangling_head(tree: GrokTree, branches: tuple[str, ...], head: str, expected: str) -> None:
+    repo = make_repo_with_branches(tree, 'test/one.git', branches, head)
+
+    res = tree.run_manifest('--fix-dangling-head', '-v')
+
+    assert git('symbolic-ref', 'HEAD', cwd=repo).strip() == f'refs/heads/{expected}'
+    # Replicas copy HEAD from the manifest, so it has to carry the fixed value.
+    entry = tree.read_manifest().get('/test/one.git')
+    if entry is not None:
+        assert entry['head'] == f'ref: refs/heads/{expected}'
+    if branches and head not in branches and head == expected:
+        assert 'not pointing HEAD' in res.stdout + res.stderr
+
+
+def test_dangling_head_is_left_alone_by_default(tree: GrokTree) -> None:
+    # Moving HEAD changes what every clone checks out, so an origin admin
+    # has to ask for it.
+    repo = make_repo_with_branches(tree, 'test/one.git', ('main',), 'master')
+
+    tree.run_manifest()
+
+    assert git('symbolic-ref', 'HEAD', cwd=repo).strip() == 'refs/heads/master'
+
+
+def test_fix_dangling_head_from_config(tree: GrokTree) -> None:
+    repo = make_repo_with_branches(tree, 'test/one.git', ('main',), 'master')
+    tree.write_config({'manifest': {'fix_dangling_head': 'yes'}})
+
+    tree.run('grok-manifest', '--cfgfile', str(tree.cfgfile))
+
+    assert git('symbolic-ref', 'HEAD', cwd=repo).strip() == 'refs/heads/main'

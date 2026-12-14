@@ -28,15 +28,70 @@ from grokmirror import configcheck
 
 logger = logging.getLogger(__name__)
 
+# The two names hosting software uses for the branch it points HEAD at when
+# it creates a repository, in the order we prefer them. main comes first
+# because git, GitHub and GitLab all moved to it.
+DEFAULT_BRANCHES = ('main', 'master')
+
+
+def fix_dangling_head(fullpath: str) -> None:
+    """Point HEAD at an existing branch when the branch it names is missing.
+
+    A new repository gets HEAD pointing at the host's default branch name
+    before anything is pushed. If the maintainer then pushes a branch with a
+    different name, HEAD points at nothing, and every clone ends up with no
+    checkout. We only fix this when the right branch is obvious: the only
+    branch there is, or else main or master. In any other case a guess could
+    be wrong, so we leave HEAD alone and log a warning.
+    """
+    ecode, target, _err = grokmirror.run_git_command(fullpath, ['symbolic-ref', '--quiet', 'HEAD'])
+    if ecode != 0 or not target.startswith('refs/heads/'):
+        # A detached HEAD was set on purpose, and is not ours to change.
+        return
+
+    _ecode, out, _err = grokmirror.run_git_command(fullpath, ['for-each-ref', '--format=%(refname)', 'refs/heads/'])
+    branches = out.splitlines()
+    if not branches or target in branches:
+        return
+
+    if len(branches) == 1:
+        newtarget = branches[0]
+    else:
+        candidates = [f'refs/heads/{name}' for name in DEFAULT_BRANCHES if f'refs/heads/{name}' in branches]
+        if not candidates:
+            logger.warning(
+                ' manifest: %s HEAD points at missing %s, not pointing HEAD at any of %d branches',
+                fullpath,
+                target,
+                len(branches),
+            )
+            return
+        newtarget = candidates[0]
+
+    ecode, _out, err = grokmirror.run_git_command(fullpath, ['symbolic-ref', 'HEAD', newtarget])
+    if ecode != 0:
+        logger.warning(' manifest: could not point %s HEAD at %s: %s', fullpath, newtarget, err)
+        return
+    logger.info(' manifest: pointed %s HEAD at %s, because %s does not exist', fullpath, newtarget, target)
+
 
 def update_manifest(
-    manifest: grokmirror.Manifest, toplevel: str, fullpath: str, usenow: bool, ignorerefs: list[str] | None
+    manifest: grokmirror.Manifest,
+    toplevel: str,
+    fullpath: str,
+    usenow: bool,
+    ignorerefs: list[str] | None,
+    fixhead: bool = False,
 ) -> None:
     logger.debug('Examining %s', fullpath)
     if not grokmirror.is_bare_git_repo(fullpath):
         logger.critical('Error opening %s.', fullpath)
         logger.critical('Make sure it is a bare git repository.')
         raise grokmirror.GrokError(f'Not a bare git repository: {fullpath}')
+
+    if fixhead:
+        # Before reading the repo, so the manifest carries the new HEAD to the replicas
+        fix_dangling_head(fullpath)
 
     gitdir = grokmirror.fullpath_to_gitdir(toplevel, fullpath)
     repoinfo = grokmirror.get_repo_defs(toplevel, gitdir, usenow=usenow, ignorerefs=ignorerefs)
@@ -216,6 +271,13 @@ def parse_args() -> argparse.Namespace:
         help='Fetch updates into objstore repo (if used)',
     )
     op.add_argument(
+        '--fix-dangling-head',
+        dest='fixhead',
+        action='store_true',
+        default=False,
+        help='When HEAD points at a branch that does not exist, point it at the only branch, or at main or master',
+    )
+    op.add_argument(
         '-v',
         '--verbose',
         dest='verbose',
@@ -261,6 +323,8 @@ def parse_args() -> argparse.Namespace:
                 opts.pretty = config.get_bool('manifest', 'pretty', False)
             if not opts.fetchobst:
                 opts.fetchobst = config.get_bool('manifest', 'fetch_objstore', False)
+            if not opts.fixhead:
+                opts.fixhead = config.get_bool('manifest', 'fix_dangling_head', False)
 
     if not opts.manifile:
         op.error('You must provide the path to the manifest file')
@@ -293,6 +357,7 @@ class ManifestOptions:
     wait: bool = False
     verbose: bool = False
     fetchobst: bool = False
+    fixhead: bool = False
     ignorerefs: list[str] | None = None
     objstore_uses_plumbing: bool = False
 
@@ -388,7 +453,7 @@ def grok_manifest(
             if Path(gitdir).is_symlink():
                 symlinks.append(gitdir)
             else:
-                update_manifest(manifest, toplevel, gitdir, usenow, options.ignorerefs)
+                update_manifest(manifest, toplevel, gitdir, usenow, options.ignorerefs, fixhead=options.fixhead)
                 if options.fetchobst:
                     # Do it after we're done with manifest, to avoid keeping it locked
                     tofetch.add(gitdir)
@@ -452,6 +517,7 @@ def command() -> int:
                 wait=opts.wait,
                 verbose=opts.verbose,
                 fetchobst=opts.fetchobst,
+                fixhead=opts.fixhead,
                 ignorerefs=opts.ignore_refs,
                 objstore_uses_plumbing=opts.objstore_uses_plumbing,
             ),

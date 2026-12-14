@@ -129,6 +129,7 @@ KNOWN: dict[str, dict[str, Option]] = {
         Option('ignore_refs', 'strlist', default=''),
         Option('fetch_objstore', 'bool', default='no'),
         Option('check_export_ok', 'bool', default='no'),
+        Option('fix_dangling_head', 'bool', default='no'),
     ),
     'remote': _opts(
         # Not a 'url': grok-pull never fetches this itself, it joins the

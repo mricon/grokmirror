@@ -128,6 +128,20 @@ flag, and the flag wins.
     Only include repositories carrying the ``git-daemon-export-ok`` file.
     Default: ``no``.
 
+``fix_dangling_head``
+    Repair HEAD when it points at a branch that does not exist. This
+    happens when a repository is created with HEAD at ``master`` and the
+    maintainer pushes only ``main`` (or the other way around). A clone of
+    such a repository warns that "remote HEAD refers to nonexistent ref"
+    and checks out nothing.
+
+    HEAD is pointed at the only branch in the repository, or else at
+    ``main``, or else at ``master``. With any other set of branches there is
+    no safe guess, so HEAD is left alone and a warning is logged. A
+    detached HEAD and an empty repository are never changed. The new HEAD
+    goes into the manifest, so replicas get it on their next pull.
+    Default: ``no``.
+
 [remote]
 ========
 

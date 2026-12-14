@@ -1,6 +1,12 @@
 v3.0 (TBD)
 ----------
 - Require Python 3.9 or newer
+- New grok-manifest option ``fix_dangling_head`` (``--fix-dangling-head``).
+  When HEAD points at a branch that does not exist, for example because
+  the repository was created with ``master`` and the maintainer pushed
+  ``main``, grok-manifest points it at the only branch, or else at
+  ``main`` or ``master``. Clones of such a repository used to check out
+  nothing, until an admin fixed HEAD by hand
 - grok-bundle ``--incremental`` without ``--max-ref-age`` made every
   incremental bundle much larger than needed when a repository had tags
   that no branch reaches. Each increment carried all the history of those
