@@ -17,7 +17,7 @@ import queue
 import socket
 import stat
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -35,7 +35,7 @@ TIMEOUT = 30
 @contextlib.contextmanager
 def listener(
     tree: GrokTree, manifest: grokmirror.Manifest
-) -> Iterator[tuple[Path, queue.Queue[grokmirror.pull.ManiItem]]]:
+) -> Generator[tuple[Path, queue.Queue[grokmirror.pull.ManiItem]], None, None]:
     """Run a real listener on a unix socket, yielding it and its manifest queue."""
     grokmirror.write_manifest(str(tree.manifest), manifest)
     config = tree.load_config()

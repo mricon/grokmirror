@@ -34,7 +34,7 @@ import os
 import struct
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from configparser import ConfigParser
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -171,7 +171,7 @@ class Source:
 
 
 @contextlib.contextmanager
-def http_server(servedir: Path) -> Iterator[str]:
+def http_server(servedir: Path) -> Generator[str, None, None]:
     """Serve `servedir` over HTTP on loopback and yield its base URL.
 
     grokmirror talks plain HTTP in two places -- fetching a remote manifest and

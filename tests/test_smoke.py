@@ -10,9 +10,11 @@ matrix sweep is for.
 """
 
 import importlib
+import importlib.metadata
 import subprocess
 
 import pytest
+from packaging.version import Version
 
 import grokmirror
 
@@ -52,8 +54,11 @@ def test_module_has_command_entry_point(modname: str) -> None:
     assert callable(mod.command)
 
 
-def test_version_is_exported() -> None:
-    assert grokmirror.VERSION
+def test_installed_version_is_the_one_in_the_source() -> None:
+    # setuptools reads the version from grokmirror.VERSION, and both
+    # --version and the release tarball name come from it. Version()
+    # normalizes both sides, since setuptools turns '3.0-dev' into '3.0.dev0'.
+    assert Version(importlib.metadata.version('grokmirror')) == Version(grokmirror.VERSION)
 
 
 @pytest.mark.parametrize('script', SCRIPTS)

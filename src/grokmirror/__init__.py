@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Generator, Iterable
 from configparser import ConfigParser, ExtendedInterpolation
 from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, LOCK_UN, lockf
@@ -553,7 +553,7 @@ def unlock_repo(fullpath: StrPath) -> None:
 
 
 @contextmanager
-def locked_repo(fullpath: StrPath, nonblocking: bool = False) -> Iterator[None]:
+def locked_repo(fullpath: StrPath, nonblocking: bool = False) -> Generator[None, None, None]:
     """Hold the exclusive repository lock for the duration of the with block.
 
     Raises GrokLockError if the lock cannot be obtained; with
@@ -1321,7 +1321,7 @@ def manifest_unlock(manifile: StrPath) -> None:
 
 
 @contextmanager
-def locked_manifest(manifile: StrPath) -> Iterator[None]:
+def locked_manifest(manifile: StrPath) -> Generator[None, None, None]:
     """Hold the exclusive manifest lock for the duration of the with block.
 
     The lock is released however the block exits. Note that read_manifest's
