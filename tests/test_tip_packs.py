@@ -173,6 +173,20 @@ def test_moved_ref_gets_a_new_tip_pack_and_git_absorbs_the_old_one(tree: GrokTre
         git('cat-file', '-e', oid, cwd=one)
 
 
+@pytest.mark.parametrize('option', ['extra_repack_flags', 'extra_repack_flags_full'])
+def test_configured_write_midx_does_not_cost_the_pack_bitmap(tree: GrokTree, option: str) -> None:
+    # With -m (--write-midx), git puts the bitmap on the midx instead of the
+    # big pack. That midx is replaced by one without a bitmap, so none would
+    # be left, and every later run would do another full repack to get it.
+    one, fork, obstrepo = tip_group(tree, {option: '-m'})
+
+    assert list(pack_dir(obstrepo).glob('pack-*.bitmap'))
+    assert midx_bitmaps(obstrepo) == []
+    assert_tip_pack_serves(obstrepo, one)
+    assert str(obstrepo) not in repacked(tree, '--repack-only')
+    assert_clean(one, fork, obstrepo)
+
+
 def test_no_tip_pack_before_the_big_pack_has_a_bitmap(tree: GrokTree) -> None:
     # A tip pack takes the bitmap out of the midx, so the big pack must have
     # one of its own first, or full clones get no bitmap at all. That is the

@@ -874,6 +874,11 @@ def run_git_repack(
     if level > 1:
         logger.info('   repack: performing a full consolidating repack')
         repack_flags += full_repack_flags
+        if tip_mode:
+            # A --write-midx from the config would put the bitmap on the midx
+            # instead of the big pack, and maintain_tip_pack() replaces that
+            # midx. The last flag wins, so this goes after the configured ones.
+            repack_flags.append('--no-write-midx')
 
     if not always_precious:
         repack_flags.append('-d')
