@@ -603,19 +603,24 @@ def build_tip_pack(obstrepo: str, commits: list[str]) -> str | None:
     # Islands only work through pack-objects' own revision walk, so the
     # walk has to stop at the tips. "--shallow" lines on stdin say that, but
     # --delta-islands then walks the whole history anyway (git 2.56), so
-    # build from a throwaway repository that really is shallow at the tips,
-    # and borrows every object from the objstore repo.
+    # build from a throwaway repository that really is shallow at the tips.
+    # Its object directory is the objstore repo's own, so pack-objects writes
+    # its temporary files right where the pack goes. Written anywhere else,
+    # the final rename fails across filesystems (a tmpfs /tmp), or the pack
+    # keeps a temp-file SELinux label that the web server may not read. The
+    # throwaway repository itself must not be inside the objstore repo,
+    # where a tree walk by grok-manifest would take it for a real one.
+    objenv = {**os.environ, 'GIT_OBJECT_DIRECTORY': str(Path(obstrepo, 'objects'))}
     with tempfile.TemporaryDirectory(prefix='grok-tippack-') as tmpdir:
         tmprepo = Path(tmpdir, 'tip.git')
         ecode, _out, err = grokmirror.run_git_command(None, ['init', '-q', '--bare', str(tmprepo)])
         if ecode > 0:
             log_errors(obstrepo, ['init', str(tmprepo)], err.splitlines())
             return None
-        Path(tmprepo, 'objects', 'info', 'alternates').write_text(f'{Path(obstrepo, "objects")}\n', encoding='utf-8')
         Path(tmprepo, 'shallow').write_text(''.join(f'{x}\n' for x in commits), encoding='utf-8')
         refs = ''.join(f'create refs/tip/{i} {x}\n' for i, x in enumerate(commits))
         args = ['update-ref', '--stdin']
-        ecode, _out, err = grokmirror.run_git_command(tmprepo, args, stdin=refs.encode())
+        ecode, _out, err = grokmirror.run_git_command(tmprepo, args, stdin=refs.encode(), env=objenv)
         if ecode > 0:
             # Without the refs there are no islands, and pack-objects would
             # quietly write a pack with deltas across trees.
@@ -634,7 +639,7 @@ def build_tip_pack(obstrepo: str, commits: list[str]) -> str | None:
             str(packbase),
         ]
         stdin = ''.join(f'{x}\n' for x in commits).encode()
-        ecode, out, err = grokmirror.run_git_command(tmprepo, args, stdin=stdin)
+        ecode, out, err = grokmirror.run_git_command(tmprepo, args, stdin=stdin, env=objenv)
     if ecode > 0:
         log_errors(obstrepo, args, err.splitlines())
         return None

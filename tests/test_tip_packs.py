@@ -23,7 +23,9 @@ What these tests pin down, because each one was measured to matter:
 from __future__ import annotations
 
 import random
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -235,16 +237,46 @@ def test_tip_pack_without_islands_is_not_kept(tree: GrokTree, monkeypatch: pytes
     real = grokmirror.run_git_command
 
     def no_refs(
-        fullpath: grokmirror.StrPath | None, args: list[str], stdin: bytes | None = None
+        fullpath: grokmirror.StrPath | None,
+        args: list[str],
+        stdin: bytes | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
         if args[0] == 'update-ref':
             return 1, '', 'fatal: cannot lock ref'
-        return real(fullpath, args, stdin)
+        return real(fullpath, args, stdin, env=env)
 
     monkeypatch.setattr(grokmirror, 'run_git_command', no_refs)
 
     assert grokmirror.fsck.build_tip_pack(str(repo), [head]) is None
     assert kept_packs(repo) == []
+
+
+def test_tip_pack_is_built_where_the_pack_goes(tree: GrokTree, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-objects writes the pack next to the objects of the repository it
+    # runs in, and then renames it into the objstore repo. From a temp dir on
+    # another filesystem (a tmpfs /tmp) that rename fails; on the same one
+    # the pack keeps the temp dir's SELinux label, which the web server may
+    # not read, so every clone through the objstore fails. Only the first
+    # can be set up in a test, and it proves the same thing.
+    shm = Path('/dev/shm')
+    if not shm.is_dir() or shm.stat().st_dev == tree.toplevel.stat().st_dev:
+        pytest.skip('needs a temp dir on another filesystem than the test tree')
+    tree.source(commits=2)
+    repo = tree.add_repo('test/one.git')
+    head = git('rev-parse', 'HEAD', cwd=repo).strip()
+    tmpdir = tempfile.mkdtemp(prefix='grok-test-', dir=shm)
+    monkeypatch.setattr(tempfile, 'tempdir', tmpdir)
+    try:
+        pack = grokmirror.fsck.build_tip_pack(str(repo), [head])
+        leftovers = list(Path(tmpdir).iterdir())
+    finally:
+        shutil.rmtree(tmpdir)
+
+    assert pack is not None
+    assert kept_packs(repo) == [pack]
+    assert pack_objects(repo, pack) == tip_objects(repo)
+    assert leftovers == []
 
 
 def test_shared_tip_pack_keeps_each_tip_self_contained(tree: GrokTree) -> None:

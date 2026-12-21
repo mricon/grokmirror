@@ -442,6 +442,7 @@ def run_git_command(
     stdin: bytes | None = ...,
     decode: Literal[True] = ...,
     timeout: float | None = ...,
+    env: dict[str, str] | None = ...,
 ) -> tuple[int, str, str]: ...
 
 
@@ -453,6 +454,7 @@ def run_git_command(
     *,
     decode: Literal[False],
     timeout: float | None = ...,
+    env: dict[str, str] | None = ...,
 ) -> tuple[int, bytes, bytes]: ...
 
 
@@ -462,6 +464,7 @@ def run_git_command(
     stdin: bytes | None = None,
     decode: bool = True,
     timeout: float | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str, str] | tuple[int, bytes, bytes]:
     _git = os.environ.get('GITBIN', GITBIN)
 
@@ -478,9 +481,9 @@ def run_git_command(
 
     # Spelled out as two calls so the overload above picks the right return type
     if decode:
-        return run_shell_command(cmdargs, stdin, decode=True, timeout=timeout)
+        return run_shell_command(cmdargs, stdin, decode=True, env=env, timeout=timeout)
 
-    return run_shell_command(cmdargs, stdin, decode=False, timeout=timeout)
+    return run_shell_command(cmdargs, stdin, decode=False, env=env, timeout=timeout)
 
 
 def _lockname(fullpath: StrPath) -> Path:
