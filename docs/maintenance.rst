@@ -74,14 +74,57 @@ Repositories that leave a fork group -- because they were repacked
 standalone and their alternates removed -- are left alone and reported in
 the log. Nothing is silently undone.
 
-Two knobs are worth setting on a large tree:
+Three knobs are worth setting on a large tree:
 
 * ``fsck.baselines`` cuts down ref negotiation when many forks share an
   objstore.
 * ``fsck.islandcores`` gives the most-cloned repository priority when
   delta islands are built.
+* ``fsck.tip_packs`` makes shallow clones of the listed repositories
+  cheap. See below.
 
 See :doc:`configuration`.
+
+Tip Packs
+---------
+
+A shallow clone (``git clone --depth 1``) cannot use bitmaps, and git can
+only send a stored delta as it is when the client also gets the delta's
+base. A shallow clone gets almost none of the bases, so git compresses
+most of the tree again, for every single clone. For linux.git that is
+about a minute of CPU each time.
+
+A tip pack fixes this. It is an extra pack in the objstore repository
+that holds exactly the objects of one commit, with deltas only against
+each other. Grok-fsck writes the objstore's multi-pack-index so that it
+prefers the tip pack, and git then sends those objects as they are. A
+shallow clone of linux.git takes 2 to 3 CPU-seconds instead of about 60,
+even when the tip pack is a week old.
+
+What grok-fsck does for a tip pack:
+
+* It builds the pack from the objstore's copy of the ref, and gives it a
+  ``.keep`` file, so that geometric repacks leave it alone.
+* Repositories (or refs) that share an objstore repository share one tip
+  pack. Each tip in it gets a delta island of its own, so an object of
+  one tree is never stored as a delta against an object of another tree.
+  A shallow clone of any one of them is then as cheap as with a tip pack
+  of its own, but the pack takes more space: on linux.git, three tips
+  took 568 MB, where one takes 300 MB.
+* It builds a new one when the ref has moved and the current one is older
+  than ``fsck.tip_pack_refresh`` days. The old tip pack only loses its
+  ``.keep``; the next repack absorbs it. Grok-fsck never deletes it,
+  because it may hold the only copy of some objects.
+* It writes the multi-pack-index itself, without a bitmap. A bitmap in the
+  multi-pack-index would have to prefer the tip pack too, and that makes
+  full clones several times more expensive. The bitmap stays on the big
+  pack instead, which only full repacks rewrite. When no pack has a
+  bitmap, grok-fsck does a full repack of the objstore repository on its
+  next run, whatever the schedule says. This happens on the first run
+  after you set ``tip_packs`` for a repository, so expect that run to
+  take longer.
+
+Tip packs need git 2.41 or newer.
 
 .. warning::
    Siblings sharing an object pool means an object pushed to one of them

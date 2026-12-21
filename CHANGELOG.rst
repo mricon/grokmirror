@@ -1,6 +1,13 @@
 v3.0 (TBD)
 ----------
 - Require Python 3.9 or newer
+- New grok-fsck options ``tip_packs`` and ``tip_pack_refresh``. A "tip
+  pack" in an objstore repository holds the objects of one commit of a
+  listed repository, which makes shallow clones of it many times cheaper
+  for the server: on linux.git, 2 to 3 CPU-seconds instead of about 60.
+  Objstore repositories with a tip pack get a multi-pack-index without a
+  bitmap; their bitmap lives on the big pack instead, so full clones stay
+  cheap
 - New grok-manifest option ``fix_dangling_head`` (``--fix-dangling-head``).
   When HEAD points at a branch that does not exist, for example because
   the repository was created with ``master`` and the maintainer pushed

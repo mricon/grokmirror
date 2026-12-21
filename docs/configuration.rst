@@ -354,6 +354,20 @@ Object storage tuning
     Repositories to prioritize when building delta islands, as shell
     globs. Set this to whatever is cloned most often.
 
+``tip_packs``
+    Repositories to keep a "tip pack" for, one per line, as shell globs.
+    A line can end with ``:<ref>``, for example
+    ``*/stable/linux.git:refs/heads/linux-7.3.y``; without it, the ref is
+    the repository's ``HEAD``. A tip pack holds the objects of that one
+    commit, and the objstore's multi-pack-index prefers it, which makes a
+    shallow clone (``git clone --depth 1``) many times cheaper for the
+    server. Repositories that share an objstore repository share one tip
+    pack. See :doc:`maintenance`.
+
+``tip_pack_refresh``
+    How many days a tip pack may lag behind its ref before grok-fsck
+    builds a new one. The default is ``1``.
+
 ``preload_bundle_outdir``
     Generate preload bundles for objstore repositories into this
     directory. Only useful if you are running a major mirroring hub. See
