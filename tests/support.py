@@ -553,3 +553,30 @@ class GrokTree:
         if not self.logfile.exists():
             return ''
         return self.logfile.read_text()
+
+
+def repacked(tree: GrokTree, *args: str) -> dict[str, str]:
+    """Run grok-fsck and map each repacked repository's path to its flags.
+
+    The flags come from the 'repacking with "..."' log line, which names them
+    exactly as they are passed to git repack (minus the -q that is always
+    appended after logging). The preceding "<fullpath>:" line says which
+    repository they were for.
+    """
+    res = tree.run_fsck('-v', *args)
+    flags: dict[str, str] = {}
+    current = None
+    for rawline in (res.stdout + res.stderr).splitlines():
+        line = rawline.strip()
+        if line.endswith('.git:'):
+            current = line[:-1]
+        elif 'repacking with "' in line and current:
+            flags[current] = line.split('"')[1]
+    return flags
+
+
+def assert_clean(*repos: object) -> None:
+    """Fail if git fsck finds anything wrong in any of the given repositories."""
+    for repo in repos:
+        out = git('fsck', '--no-dangling', cwd=str(repo))
+        assert out == '', f'{repo} is not clean after repack:\n{out}'
