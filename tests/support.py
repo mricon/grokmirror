@@ -94,6 +94,28 @@ def bloom_filters(repo: Path) -> tuple[int, int] | None:
     return struct.unpack('>I', bdat[:4])[0], len(bdat) - 12
 
 
+def midx_object_packs(repo: Path) -> dict[str, str]:
+    """Map every object in repo's multi-pack-index to the pack it serves it from.
+
+    This is the choice the midx made for objects that live in several packs,
+    and it is what pack-objects follows, so it is the thing to assert on.
+    Read from the file directly for the same reason as the commit-graph: git
+    has no porcelain that shows it.
+    """
+    data = (repo / 'objects' / 'pack' / 'multi-pack-index').read_bytes()
+    assert data[:4] == b'MIDX'
+    toc = [struct.unpack('>4sQ', data[12 + 12 * i : 24 + 12 * i]) for i in range(data[6] + 1)]
+    chunks = {toc[i][0]: data[toc[i][1] : toc[i + 1][1]] for i in range(len(toc) - 1)}
+    # Pack names are NUL-terminated .idx names, in pack-int-id order.
+    packs = [name.decode().removesuffix('.idx') + '.pack' for name in chunks[b'PNAM'].split(b'\0') if name]
+    oids = chunks[b'OIDL']
+    offsets = chunks[b'OOFF']
+    return {
+        oids[20 * i : 20 * i + 20].hex(): packs[struct.unpack('>I', offsets[8 * i : 8 * i + 4])[0]]
+        for i in range(len(oids) // 20)
+    }
+
+
 def make_decoy_repo(path: Path) -> Path:
     """Create a repository that no test should ever be operating on.
 

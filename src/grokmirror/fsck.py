@@ -30,6 +30,7 @@ import re
 import shutil
 import smtplib
 import sys
+import tempfile
 import time
 from email.message import EmailMessage
 from fcntl import LOCK_EX, LOCK_NB, LOCK_UN, lockf
@@ -441,6 +442,273 @@ def remove_ignored_errors(output: str, config: grokmirror.GrokConfigParser) -> l
     return warn
 
 
+# A tip pack holds exactly the objects of the tip commits of some objstore
+# children, so that a shallow clone of them finds every object with its delta
+# base right next to it and pack-objects reuses them as they are, instead of
+# recompressing most of the tree for every single request.
+TIP_PACK_STATE = 'grokmirror.tippack'
+# What grok-fsck writes into the .keep of a tip pack. The state file names the
+# current tip pack, but it can be lost, or be behind after a run that died,
+# so this is what tells a tip pack from a pack that someone else kept.
+TIP_PACK_KEEP = 'grokmirror tip pack\n'
+# Building a tip pack costs about as much as serving one shallow clone. On
+# linux.git a window of 250 made the pack 4% smaller for ten times the CPU.
+TIP_PACK_WINDOW = 10
+
+
+def parse_tip_pack_specs(text: str) -> list[tuple[str, str]]:
+    """Turn the tip_packs option into (gitdir glob, ref) pairs."""
+    specs = []
+    for rawline in text.splitlines():
+        line = rawline.strip()
+        if not line or line.startswith('#'):
+            continue
+        glob, sep, ref = line.rpartition(':')
+        if sep and (ref == 'HEAD' or ref.startswith('refs/')):
+            specs.append((glob, ref))
+        else:
+            specs.append((line, 'HEAD'))
+    return specs
+
+
+def tip_packs_supported() -> bool:
+    # Tip packs rely on geometric repacks, which leave a .keep pack alone,
+    # and the fallback for those is all-into-one before 2.41.
+    return grokmirror.git_newer_than('2.41.0')
+
+
+def tip_pack_commits(obstrepo: str, config: grokmirror.GrokConfigParser) -> list[str]:
+    """Return the commits whose objects the tip pack of obstrepo should hold.
+
+    The refs are read from the objstore repo's own copies of them
+    (refs/virtual/...), because the tip pack is built from objects that are
+    already there; whatever a child got since its last objstore fetch is
+    served from the child's own packs anyway.
+    """
+    specs = parse_tip_pack_specs(config['fsck'].get('tip_packs', ''))
+    if not specs:
+        return []
+    toplevel = os.path.realpath(config['core']['toplevel'])
+    commits = set()
+    for virtref, childpath in grokmirror.list_repo_remotes(obstrepo, withurl=True):
+        gitdir = grokmirror.fullpath_to_gitdir(toplevel, childpath)
+        for glob, spec_ref in specs:
+            if not grokmirror.compile_globs([glob]).match(gitdir):
+                continue
+            ref = spec_ref
+            if ref == 'HEAD':
+                # HEAD itself never reaches the objstore repo, only the refs
+                # under refs/, so ask the child which branch it means.
+                ecode, out, _err = grokmirror.run_git_command(childpath, ['symbolic-ref', '-q', 'HEAD'])
+                if ecode > 0:
+                    logger.warning('  tippack: %s has no symbolic HEAD, skipping', gitdir)
+                    continue
+                ref = out.strip()
+            vref = f'refs/virtual/{virtref}/{ref.removeprefix("refs/")}'
+            args = ['rev-parse', '--verify', '-q', f'{vref}^{{commit}}']
+            ecode, out, _err = grokmirror.run_git_command(obstrepo, args)
+            if ecode > 0:
+                logger.debug('%s: no commit at %s yet', obstrepo, vref)
+                continue
+            commits.add(out.strip())
+    return sorted(commits)
+
+
+@dataclasses.dataclass
+class TipPackState:
+    """What grok-fsck remembers about the tip pack of one objstore repo."""
+
+    # The pack that the midx prefers, as pack-<hash>.pack.
+    pack: str | None = None
+    # The commits it was built for, sorted.
+    commits: list[str] = dataclasses.field(default_factory=list)
+    # When it was built, in seconds since the epoch.
+    built: float = 0
+
+    @classmethod
+    def load(cls, obstrepo: str) -> TipPackState:
+        try:
+            data = json.loads(Path(obstrepo, TIP_PACK_STATE).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return cls()
+        known = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def save(self, obstrepo: str) -> None:
+        statefile = Path(obstrepo, TIP_PACK_STATE)
+        if self.pack is None:
+            statefile.unlink(missing_ok=True)
+            return
+        statefile.write_text(json.dumps(dataclasses.asdict(self), indent=2) + '\n', encoding='utf-8')
+
+    def wants_rebuild(self, obstrepo: str, commits: list[str], refresh_days: int) -> bool:
+        if not commits:
+            return False
+        if self.pack is None or not Path(obstrepo, 'objects', 'pack', self.pack).with_suffix('.keep').exists():
+            return True
+        if commits == self.commits:
+            return False
+        # A tip pack a few days old still saves nearly all of the work, so
+        # there is no need to chase every push. The age is rounded to whole
+        # days, because a nightly run gets here a little earlier than the
+        # moment it finished the build the night before, and an exact 24
+        # hours would then skip every other night.
+        return round((time.time() - self.built) / 86400) >= refresh_days
+
+
+def is_tip_pack_keep(keep: Path) -> bool:
+    try:
+        return keep.read_bytes() == TIP_PACK_KEEP.encode()
+    except OSError:
+        # git fetch keeps the pack it is receiving with a .keep of its own,
+        # and takes it away again when it is done.
+        return False
+
+
+def kept_tip_packs(obstrepo: str) -> list[str]:
+    """Return every pack in obstrepo that carries the .keep of a tip pack."""
+    keeps = Path(obstrepo, 'objects', 'pack').glob('pack-*.keep')
+    return sorted(keep.with_suffix('.pack').name for keep in keeps if is_tip_pack_keep(keep))
+
+
+def has_pack_bitmap(obstrepo: str) -> bool:
+    return any(Path(obstrepo, 'objects', 'pack').glob('pack-*.bitmap'))
+
+
+def tip_pack_due(obstrepo: str, commits: list[str], refresh_days: int) -> bool:
+    """Is there tip pack work for obstrepo that no repack has asked for?"""
+    state = TipPackState.load(obstrepo)
+    if any(pack != state.pack for pack in kept_tip_packs(obstrepo)):
+        return True
+    if not commits:
+        return state.pack is not None
+    return state.wants_rebuild(obstrepo, commits, refresh_days)
+
+
+def uses_tip_pack(obstrepo: str, config: grokmirror.GrokConfigParser) -> bool:
+    if Path(obstrepo, TIP_PACK_STATE).exists() or kept_tip_packs(obstrepo):
+        return True
+    return bool(tip_pack_commits(obstrepo, config))
+
+
+def build_tip_pack(obstrepo: str, commits: list[str]) -> str | None:
+    """Pack exactly the objects of commits, keep the pack, return its name.
+
+    Each commit gets a delta island of its own, so that no object is stored
+    as a delta against an object from another tree. A shallow clone of one
+    ref only gets that one tree, and would have to recompress every such
+    delta; on linux.git a tip pack for three refs built without islands cost
+    10-20 times more per clone than one built with them.
+    """
+    # Islands only work through pack-objects' own revision walk, so the
+    # walk has to stop at the tips. "--shallow" lines on stdin say that, but
+    # --delta-islands then walks the whole history anyway (git 2.56), so
+    # build from a throwaway repository that really is shallow at the tips,
+    # and borrows every object from the objstore repo.
+    with tempfile.TemporaryDirectory(prefix='grok-tippack-') as tmpdir:
+        tmprepo = Path(tmpdir, 'tip.git')
+        ecode, _out, err = grokmirror.run_git_command(None, ['init', '-q', '--bare', str(tmprepo)])
+        if ecode > 0:
+            log_errors(obstrepo, ['init', str(tmprepo)], err.splitlines())
+            return None
+        Path(tmprepo, 'objects', 'info', 'alternates').write_text(f'{Path(obstrepo, "objects")}\n', encoding='utf-8')
+        Path(tmprepo, 'shallow').write_text(''.join(f'{x}\n' for x in commits), encoding='utf-8')
+        refs = ''.join(f'create refs/tip/{i} {x}\n' for i, x in enumerate(commits))
+        args = ['update-ref', '--stdin']
+        ecode, _out, err = grokmirror.run_git_command(tmprepo, args, stdin=refs.encode())
+        if ecode > 0:
+            # Without the refs there are no islands, and pack-objects would
+            # quietly write a pack with deltas across trees.
+            log_errors(obstrepo, args, err.splitlines())
+            return None
+
+        packbase = Path(obstrepo, 'objects', 'pack', 'pack')
+        args = [
+            '-c',
+            'pack.island=refs/tip/(.*)',
+            'pack-objects',
+            '--revs',
+            '--delta-islands',
+            f'--window={TIP_PACK_WINDOW}',
+            '-q',
+            str(packbase),
+        ]
+        stdin = ''.join(f'{x}\n' for x in commits).encode()
+        ecode, out, err = grokmirror.run_git_command(tmprepo, args, stdin=stdin)
+    if ecode > 0:
+        log_errors(obstrepo, args, err.splitlines())
+        return None
+    pack = f'pack-{out.strip()}.pack'
+    # The .keep makes geometric repacks leave the tip pack alone. Full repacks
+    # still copy its objects into the big pack (--pack-kept-objects), which
+    # keeps the big pack complete for its bitmap.
+    Path(obstrepo, 'objects', 'pack', pack).with_suffix('.keep').write_text(TIP_PACK_KEEP, encoding='utf-8')
+    return pack
+
+
+def retire_tip_pack(obstrepo: str, pack: str) -> None:
+    # Only the .keep goes; the pack itself is left for git repack to absorb.
+    # Deleting it here is never safe: a geometric repack leaves out of the
+    # packs it writes every object that a kept pack already has, so a tip
+    # pack can hold the only copy of an object.
+    logger.info('  tippack: retiring %s', pack)
+    Path(obstrepo, 'objects', 'pack', pack).with_suffix('.keep').unlink(missing_ok=True)
+
+
+def write_objstore_midx(obstrepo: str, preferred: str | None) -> bool:
+    """Write a midx without a bitmap, preferring the tip pack."""
+    packdir = Path(obstrepo, 'objects', 'pack')
+    # Git skips the write when the set of packs has not changed, even if the
+    # preferred pack has, so the old midx has to go first.
+    for entry in packdir.glob('multi-pack-index*'):
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    args = ['multi-pack-index', 'write']
+    if preferred:
+        args.append(f'--preferred-pack={preferred}')
+    ecode, _out, err = grokmirror.run_git_command(obstrepo, args)
+    if ecode > 0:
+        log_errors(obstrepo, args, err.splitlines())
+        return False
+    return True
+
+
+def maintain_tip_pack(obstrepo: str, config: grokmirror.GrokConfigParser, after_repack: bool = False) -> bool:
+    """Bring the tip pack of obstrepo up to date and point the midx at it.
+
+    The caller holds the repo lock. Returns False on errors.
+    """
+    state = TipPackState.load(obstrepo)
+    commits = tip_pack_commits(obstrepo, config)
+
+    rewrite_midx = after_repack
+    if state.wants_rebuild(obstrepo, commits, config.get_int('fsck', 'tip_pack_refresh', 1)):
+        logger.info('  tippack: building for %s commit(s)', len(commits))
+        pack = build_tip_pack(obstrepo, commits)
+        if pack is None:
+            return False
+        state.pack, state.commits, state.built = pack, commits, time.time()
+        rewrite_midx = True
+    elif not commits:
+        state.pack, state.commits = None, []
+
+    # Go by the .keep files and not by what the state file says the old tip
+    # pack was: a pack that a lost state file or a run that died has left
+    # kept would never be retired otherwise.
+    for pack in kept_tip_packs(obstrepo):
+        if pack != state.pack:
+            retire_tip_pack(obstrepo, pack)
+            rewrite_midx = True
+
+    ok = True
+    if rewrite_midx:
+        ok = write_objstore_midx(obstrepo, state.pack)
+    state.save(obstrepo)
+    return ok
+
+
 def run_git_repack(
     ses: grokmirror.GrokSession, fullpath: str, config: grokmirror.GrokConfigParser, level: int = 1, prune: bool = True
 ) -> bool:
@@ -503,8 +771,10 @@ def run_git_repack(
     # its .mtimes file.
     modern_git = grokmirror.git_newer_than('2.41.0')
     geometric = level <= 1 and modern_git
+    tip_mode = False
 
     if grokmirror.is_obstrepo(fullpath, obstdir):
+        tip_mode = tip_packs_supported() and uses_tip_pack(fullpath, config)
         set_precious_after = True
         # Grokmirror used to force pack.compression=9 on objstore repos. The
         # last percent of pack size it wins over the zlib default is not worth
@@ -513,7 +783,14 @@ def run_git_repack(
         # this to the value we used to set; a different level someone chose on
         # purpose stays.
         grokmirror.set_git_config(fullpath, 'pack.compression', '^9$', operation='--unset')
-        if geometric:
+        if geometric and tip_mode:
+            # The midx has to prefer the tip pack, and git's own would prefer
+            # the largest pack, so maintain_tip_pack() writes it instead. It
+            # gets no bitmap: one that prefers the tip pack makes full clones
+            # several times more expensive. The bitmap stays on the big pack,
+            # which only full repacks rewrite.
+            repack_flags += ['--geometric=2', '--no-write-bitmap-index']
+        elif geometric:
             # Geometric repacking never deletes objects, so the -k that
             # protects unreachable objects from an all-into-one rewrite has
             # nothing to protect against here (and -k does not combine with
@@ -624,6 +901,11 @@ def run_git_repack(
         if set_precious_after:
             set_precious_objects(fullpath, enabled=True)
         return False
+
+    if tip_mode:
+        # Without a tip pack or midx clones are slower, not wrong, so this is
+        # reported but does not fail an otherwise good repack.
+        maintain_tip_pack(fullpath, config, after_repack=True)
 
     if config.get_bool('fsck', 'commitgraph', True):
         grokmirror.set_git_config(fullpath, 'core.commitgraph', 'true')
@@ -1430,6 +1712,17 @@ def fsck_mirror(config: grokmirror.GrokConfigParser, options: FsckOptions) -> in
         if Path(obstrepo, 'grokmirror.repack').exists():
             repack_requested = True
 
+        tip_commits = tip_pack_commits(obstrepo, config) if tip_packs_supported() else []
+        if tip_commits and not has_pack_bitmap(obstrepo):
+            # The midx of an objstore repo with a tip pack has no bitmap, so
+            # full clones depend on the bitmap of the big pack, and only a
+            # full repack writes that one. It is missing when tip_packs is
+            # new for this objstore repo, and after a geometric repack has
+            # rolled up the big pack. Waiting for the schedule would leave
+            # full clones without any bitmap until then.
+            logger.info('   bitmap: %s has no pack bitmap for its tip pack', Path(obstrepo).name)
+            repack_requested = True
+
         # Go through all our refs and find all stale virtrefs
         args = ['for-each-ref', '--format=%(refname)', 'refs/virtual/']
         trimmed_virtrefs = set()
@@ -1472,6 +1765,14 @@ def fsck_mirror(config: grokmirror.GrokConfigParser, options: FsckOptions) -> in
                 logger.info('   queued: %s (full repack)', Path(obstrepo).name)
             else:
                 logger.info('   queued: %s (repack)', Path(obstrepo).name)
+        elif tip_packs_supported() and tip_pack_due(
+            obstrepo, tip_commits, config.get_int('fsck', 'tip_pack_refresh', 1)
+        ):
+            # A repack does the tip pack work too, so this is only for the
+            # runs that have nothing else to do in this objstore repo.
+            queued += 1
+            to_process.add((obstrepo, 'tippack', None))
+            logger.info('   queued: %s (tip pack)', Path(obstrepo).name)
         elif options.repack_only or options.repack_all:
             continue
         elif (nextcheck <= today or options.force) and not options.repack_only:
@@ -1543,6 +1844,9 @@ def fsck_mirror(config: grokmirror.GrokConfigParser, options: FsckOptions) -> in
                 else:
                     logger.warning('Repacking %s was unsuccessful', fullpath)
                     continue
+
+            elif action == 'tippack':
+                maintain_tip_pack(fullpath, config)
 
             elif action == 'fsck':
                 run_git_fsck(ses, fullpath, config, options.conn_only)

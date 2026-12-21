@@ -19,6 +19,7 @@ import pickle
 import stat
 import subprocess
 import threading
+import time
 from configparser import ExtendedInterpolation
 from pathlib import Path
 from typing import IO, ClassVar
@@ -938,6 +939,59 @@ class TestReadManifest:
         text = Path(manifile).read_text(encoding='utf-8')
         assert text.index('/test/one.git') < text.index('/test/two.git')
         assert '\n ' in text
+
+
+class TestTipPackSpecs:
+    """Each tip_packs line is a gitdir glob, optionally followed by :ref.
+
+    The ref defaults to HEAD, because what a "git clone --depth 1" asks for
+    is the default branch. A colon only separates a ref when what follows it
+    looks like one, so a glob that happens to hold a colon stays whole.
+    """
+
+    @pytest.mark.parametrize(
+        ('line', 'expected'),
+        [
+            ('/pub/linux.git', ('/pub/linux.git', 'HEAD')),
+            ('/pub/linux.git:refs/heads/master', ('/pub/linux.git', 'refs/heads/master')),
+            ('*/torvalds/linux.git:HEAD', ('*/torvalds/linux.git', 'HEAD')),
+            ('/odd:name.git', ('/odd:name.git', 'HEAD')),
+            ('  /pub/linux.git  ', ('/pub/linux.git', 'HEAD')),
+        ],
+    )
+    def test_parse(self, line: str, expected: tuple[str, str]) -> None:
+        assert grokmirror.fsck.parse_tip_pack_specs(line) == [expected]
+
+    def test_blank_lines_and_comments_are_skipped(self) -> None:
+        text = '\n/one.git\n# not this\n\n/two.git:refs/heads/next\n'
+        assert grokmirror.fsck.parse_tip_pack_specs(text) == [('/one.git', 'HEAD'), ('/two.git', 'refs/heads/next')]
+
+
+class TestTipPackRefresh:
+    """A moved ref gets a new tip pack once the old one is tip_pack_refresh days old.
+
+    The age is counted in whole days, rounded to the nearest one. A nightly
+    run reaches this check a little earlier than the moment it finished the
+    build the night before, so an exact 24 hours would skip every other
+    night and let the tip pack lag two days behind instead of one.
+    """
+
+    @pytest.mark.parametrize(
+        ('age', 'refresh_days', 'expected'),
+        [
+            (86400 - 600, 1, True),
+            (3600, 1, False),
+            (3600, 0, True),
+            (2 * 86400 - 600, 2, True),
+            (86400 + 600, 2, False),
+        ],
+    )
+    def test_age_is_counted_in_whole_days(self, tmp_path: Path, age: int, refresh_days: int, expected: bool) -> None:
+        keep = tmp_path / 'objects' / 'pack' / 'pack-1234.keep'
+        keep.parent.mkdir(parents=True)
+        keep.write_text('grokmirror tip pack\n')
+        state = grokmirror.fsck.TipPackState(pack='pack-1234.pack', commits=['a' * 40], built=time.time() - age)
+        assert state.wants_rebuild(str(tmp_path), ['b' * 40], refresh_days) is expected
 
 
 class TestFsckOptions:

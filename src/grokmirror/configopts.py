@@ -187,6 +187,8 @@ KNOWN: dict[str, dict[str, Option]] = {
         Option('islandcores', 'globlist', default=''),
         Option('obstrepo_merge_strategy', 'enum', default='exact', choices=('exact', 'loose', 'blobs')),
         Option('preload_bundle_outdir', 'path', writable=True),
+        Option('tip_packs', 'strlist', default=''),
+        Option('tip_pack_refresh', 'int', default='1'),
         Option('report_to', 'email', default='root'),
         Option('report_from', 'email', default='root'),
         Option('report_subject', 'str'),
