@@ -715,14 +715,15 @@ def maintain_tip_pack(obstrepo: str, config: grokmirror.GrokConfigParser, after_
     return ok
 
 
-# What git fetch writes into the .keep of the pack it is receiving.
-FETCH_KEEP_RE = re.compile(rb'fetch-pack (\d+) on (\S+)\n?')
+# What git fetch and git receive-pack write into the .keep of the pack they
+# are receiving.
+STALE_KEEP_RE = re.compile(rb'(?:fetch|receive)-pack (\d+) on (\S+)\n?')
 
-# A fetch removes its .keep as soon as the refs are updated, which is long
+# Both remove their .keep as soon as the refs are updated, which is long
 # before this. The age is needed because a missing pid is not proof that the
-# fetch is over: it may run in a container that has our hostname and its own
-# pids, and over HTTP the .keep can name a helper process that exits before
-# git fetch is done.
+# process is done: it may run in a container that has our hostname and its
+# own pids, and over HTTP the .keep can name a helper process that exits
+# before git fetch is done.
 STALE_KEEP_AGE = 86400
 
 
@@ -737,8 +738,8 @@ def pid_is_running(pid: int) -> bool:
     return True
 
 
-def remove_stale_fetch_keeps(fullpath: str) -> list[str]:
-    """Remove the .keep files that a killed git fetch left behind.
+def remove_stale_keeps(fullpath: str) -> list[str]:
+    """Remove the .keep files that a killed fetch or push left behind.
 
     Returns the names of the packs that are no longer kept. The packs
     themselves stay, for git repack to deal with.
@@ -747,13 +748,13 @@ def remove_stale_fetch_keeps(fullpath: str) -> list[str]:
     hostname = socket.gethostname().encode()
     for keep in sorted(Path(fullpath, 'objects', 'pack').glob('pack-*.keep')):
         try:
-            matches = FETCH_KEEP_RE.fullmatch(keep.read_bytes())
+            matches = STALE_KEEP_RE.fullmatch(keep.read_bytes())
             age = time.time() - keep.stat().st_mtime
         except OSError:
-            # A fetch that just finished took it away.
+            # A fetch or a push that just finished took it away.
             continue
-        # Any other .keep is someone's decision. A fetch on another host
-        # (shared storage) is not ours to judge: we cannot see its processes.
+        # Any other .keep is someone's decision. A process on another host
+        # (shared storage) is not ours to judge: we cannot see it.
         if not matches or matches.group(2) != hostname:
             continue
         if age < STALE_KEEP_AGE:
@@ -793,7 +794,7 @@ def run_git_repack(
     set_precious_after = False
 
     # Before the repack, so that it takes the released packs in right away.
-    remove_stale_fetch_keeps(fullpath)
+    remove_stale_keeps(fullpath)
 
     # Figure out what our repack flags should be.
     repack_flags = []
