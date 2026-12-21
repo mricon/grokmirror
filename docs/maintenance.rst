@@ -57,6 +57,32 @@ Useful modes
     the unreachable objects), which on a large tree is expensive -- reach
     for it after a bulk import, not routinely.
 
+Leftover .keep files
+--------------------
+
+While ``git fetch`` receives a pack, it protects the pack with a
+``.keep`` file, and removes that file when the fetch is done. A fetch
+that is killed (out of memory, a power loss) leaves the file behind.
+Git never repacks a kept pack, so such a pack is never rolled up, and
+after a full repack its objects are on disk twice.
+
+Before every repack, grok-fsck removes a ``.keep`` file when all of this
+is true:
+
+* its text is what git fetch writes: ``fetch-pack <pid> on <host>``;
+* the host is this machine;
+* no process with that pid is running;
+* the file is more than a day old.
+
+The age is a second proof that the fetch is over. A fetch in a container
+can have the hostname of this machine and pids that grok-fsck cannot
+see.
+
+Only the ``.keep`` goes; the repack then treats the pack like any other.
+Every other ``.keep`` file stays. To keep a pack on purpose, an empty
+``.keep`` made with ``touch`` is enough, and so is one with any text of
+your own.
+
 Object Storage
 ==============
 

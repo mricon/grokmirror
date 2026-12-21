@@ -29,6 +29,7 @@ import random
 import re
 import shutil
 import smtplib
+import socket
 import sys
 import tempfile
 import time
@@ -714,6 +715,61 @@ def maintain_tip_pack(obstrepo: str, config: grokmirror.GrokConfigParser, after_
     return ok
 
 
+# What git fetch writes into the .keep of the pack it is receiving.
+FETCH_KEEP_RE = re.compile(rb'fetch-pack (\d+) on (\S+)\n?')
+
+# A fetch removes its .keep as soon as the refs are updated, which is long
+# before this. The age is needed because a missing pid is not proof that the
+# fetch is over: it may run in a container that has our hostname and its own
+# pids, and over HTTP the .keep can name a helper process that exits before
+# git fetch is done.
+STALE_KEEP_AGE = 86400
+
+
+def pid_is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # It exists, and belongs to someone else.
+        return True
+    return True
+
+
+def remove_stale_fetch_keeps(fullpath: str) -> list[str]:
+    """Remove the .keep files that a killed git fetch left behind.
+
+    Returns the names of the packs that are no longer kept. The packs
+    themselves stay, for git repack to deal with.
+    """
+    released = []
+    hostname = socket.gethostname().encode()
+    for keep in sorted(Path(fullpath, 'objects', 'pack').glob('pack-*.keep')):
+        try:
+            matches = FETCH_KEEP_RE.fullmatch(keep.read_bytes())
+            age = time.time() - keep.stat().st_mtime
+        except OSError:
+            # A fetch that just finished took it away.
+            continue
+        # Any other .keep is someone's decision. A fetch on another host
+        # (shared storage) is not ours to judge: we cannot see its processes.
+        if not matches or matches.group(2) != hostname:
+            continue
+        if age < STALE_KEEP_AGE:
+            continue
+        try:
+            if pid_is_running(int(matches.group(1))):
+                continue
+        except OverflowError:
+            # No pid is this large, so this is not what git wrote.
+            continue
+        logger.info('     keep: removing stale %s', keep.name)
+        keep.unlink(missing_ok=True)
+        released.append(keep.with_suffix('.pack').name)
+    return released
+
+
 def run_git_repack(
     ses: grokmirror.GrokSession, fullpath: str, config: grokmirror.GrokConfigParser, level: int = 1, prune: bool = True
 ) -> bool:
@@ -735,6 +791,9 @@ def run_git_repack(
         set_precious_objects(fullpath, enabled=False)
 
     set_precious_after = False
+
+    # Before the repack, so that it takes the released packs in right away.
+    remove_stale_fetch_keeps(fullpath)
 
     # Figure out what our repack flags should be.
     repack_flags = []

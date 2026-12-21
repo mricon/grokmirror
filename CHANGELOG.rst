@@ -8,6 +8,10 @@ v3.0 (TBD)
   Objstore repositories with a tip pack get a multi-pack-index without a
   bitmap; their bitmap lives on the big pack instead, so full clones stay
   cheap
+- grok-fsck removes the ``.keep`` file that a killed ``git fetch`` leaves
+  on its pack. Git never repacks a kept pack, so these packs stayed on
+  disk for good, next to a second copy of their objects. Every other
+  ``.keep`` file is left alone
 - New grok-manifest option ``fix_dangling_head`` (``--fix-dangling-head``).
   When HEAD points at a branch that does not exist, for example because
   the repository was created with ``master`` and the maintainer pushed

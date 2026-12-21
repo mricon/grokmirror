@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import os
 import random
+import socket
 import struct
+import time
 from pathlib import Path
 
 import pytest
 
 import grokmirror
 
-from support import GrokTree, assert_clean, commit_graph_chunks, git, repacked
+from support import GrokTree, assert_clean, commit_graph_chunks, dead_pid, git, repacked
 
 pytestmark = pytest.mark.slow
 
@@ -313,6 +315,35 @@ def test_repeated_geometric_repacks_keep_the_repo_whole(tree: GrokTree) -> None:
     assert_clean(repo)
     for head in heads:
         assert git('cat-file', '-e', head, cwd=repo) == ''
+
+
+def test_pack_of_a_killed_fetch_is_repacked_again(tree: GrokTree) -> None:
+    # A fetch that is killed leaves the .keep on its pack, and git repack
+    # leaves a kept pack alone for ever: it is never rolled up, and after a
+    # full repack its objects are on disk twice. Without the .keep it is an
+    # ordinary pack again.
+    repo = tree.add_repo('test/solo.git')
+    tree.run_manifest()
+    tree.write_config()
+    git('repack', '-a', '-d', '-q', cwd=repo)
+    (pack,) = (repo / 'objects' / 'pack').glob('pack-*.pack')
+    keep = pack.with_suffix('.keep')
+    keep.write_text(f'fetch-pack {dead_pid()} on {socket.gethostname()}\n', encoding='utf-8')
+    # A .keep this young could still belong to a fetch that is finishing.
+    long_ago = time.time() - 2 * 86400
+    os.utime(keep, (long_ago, long_ago))
+    # Something to repack, or the new pack would get the old one's name.
+    src = tree.source()
+    src.commit()
+    src.push(repo)
+    head = git('rev-parse', 'HEAD', cwd=repo).strip()
+
+    repacked(tree, '--repack-all-full')
+
+    assert not list((repo / 'objects' / 'pack').glob('pack-*.keep'))
+    assert not pack.exists()
+    assert_clean(repo)
+    assert git('cat-file', '-e', head, cwd=repo) == ''
 
 
 def test_midx_is_never_hardlinked_into_the_objstore(tree: GrokTree) -> None:

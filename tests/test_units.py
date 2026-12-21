@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import pickle
+import socket
 import stat
 import subprocess
 import threading
@@ -31,7 +32,7 @@ import grokmirror
 import grokmirror.fsck
 import grokmirror.pull
 
-from support import GrokTree
+from support import GrokTree, dead_pid
 
 KIB = 1
 MIB = 1024
@@ -1160,3 +1161,81 @@ class TestGetIgnorerefs:
         config = self._config({'manifest': {'ignore_refs': 'refs/meta/*\n   refs/changes/*  '}})
 
         assert grokmirror.get_ignorerefs(config) == ['refs/meta/*', 'refs/changes/*']
+
+
+class TestStaleFetchKeeps:
+    """A fetch that was killed leaves its .keep behind for ever.
+
+    git fetch keeps the pack it receives with a .keep that names the fetching
+    process, and removes it when the refs are in place. After a hard kill
+    nothing removes it, and no repack ever touches that pack again. Any other
+    .keep was put there by someone on purpose, and a pack is never ours to
+    delete, so only the .keep of a fetch that is provably gone may go.
+    """
+
+    # Older than any fetch can take between receiving its pack and updating
+    # the refs.
+    OLD = 2 * 86400
+
+    @staticmethod
+    def _kept_pack(repo: Path, text: bytes, age: int = OLD) -> Path:
+        packdir = repo / 'objects' / 'pack'
+        packdir.mkdir(parents=True)
+        (packdir / 'pack-1234.pack').write_bytes(b'PACK')
+        keep = packdir / 'pack-1234.keep'
+        keep.write_bytes(text)
+        then = time.time() - age
+        os.utime(keep, (then, then))
+        return keep
+
+    def test_keep_of_a_dead_fetch_is_removed_and_its_pack_stays(self, tmp_path: Path) -> None:
+        text = f'fetch-pack {dead_pid()} on {socket.gethostname()}\n'
+        keep = self._kept_pack(tmp_path, text.encode())
+
+        assert grokmirror.fsck.remove_stale_fetch_keeps(str(tmp_path)) == ['pack-1234.pack']
+        assert not keep.exists()
+        assert keep.with_suffix('.pack').exists()
+
+    def test_fresh_keep_of_a_dead_fetch_is_left_alone(self, tmp_path: Path) -> None:
+        # The pid is not proof on its own: the fetch may run in a container
+        # with our hostname and its own pids, and over HTTP the process named
+        # in the .keep can exit before git fetch has updated the refs.
+        text = f'fetch-pack {dead_pid()} on {socket.gethostname()}\n'
+        keep = self._kept_pack(tmp_path, text.encode(), age=60)
+
+        assert grokmirror.fsck.remove_stale_fetch_keeps(str(tmp_path)) == []
+        assert keep.exists()
+
+    @pytest.mark.parametrize(
+        'template',
+        [
+            # The fetch is still running, and will remove the .keep itself.
+            'fetch-pack {live} on {host}\n',
+            # On shared storage the fetch may run on a machine whose
+            # processes we cannot see.
+            'fetch-pack {dead} on some.other.host.example.org\n',
+            # What "touch pack-1234.keep" leaves: an admin's choice.
+            '',
+            'keep until the audit is over\n',
+            # A note that only quotes what git writes.
+            'was: fetch-pack {dead} on {host}\n',
+            # No pid is this large, so git did not write it.
+            'fetch-pack 99999999999999999999 on {host}\n',
+            grokmirror.fsck.TIP_PACK_KEEP,
+            # Not text at all.
+            b'\xff\xfe fetch-pack',
+        ],
+        ids=['running', 'other-host', 'empty', 'manual', 'quoted', 'huge-pid', 'tip-pack', 'binary'],
+    )
+    def test_any_other_keep_is_left_alone(self, tmp_path: Path, template: str | bytes) -> None:
+        if isinstance(template, str):
+            # The pids are made here and not at collection time, so that the
+            # dead one is still unused when the test runs.
+            template = template.format(live=os.getpid(), dead=dead_pid(), host=socket.gethostname()).encode()
+        keep = self._kept_pack(tmp_path, template)
+
+        assert grokmirror.fsck.remove_stale_fetch_keeps(str(tmp_path)) == []
+        assert keep.exists()
+
+    def test_repo_without_a_pack_directory_is_fine(self, tmp_path: Path) -> None:
+        assert grokmirror.fsck.remove_stale_fetch_keeps(str(tmp_path)) == []

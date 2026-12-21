@@ -33,6 +33,7 @@ import json
 import os
 import struct
 import subprocess
+import sys
 import threading
 from collections.abc import Generator
 from configparser import ConfigParser
@@ -602,3 +603,10 @@ def assert_clean(*repos: object) -> None:
     for repo in repos:
         out = git('fsck', '--no-dangling', cwd=str(repo))
         assert out == '', f'{repo} is not clean after repack:\n{out}'
+
+
+def dead_pid() -> int:
+    """Return the pid of a process that has already exited."""
+    child = subprocess.Popen([sys.executable, '-c', ''])
+    child.wait()
+    return child.pid
