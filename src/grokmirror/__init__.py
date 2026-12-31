@@ -71,7 +71,7 @@ MANIFEST_LOCKH: IO[str] | None = None
 REPO_LOCKH: dict[str, IO[str] | None] = {}
 _MANIFEST_LOCKH_MUTEX = threading.Lock()
 _REPO_LOCKH_MUTEX = threading.Lock()
-GITBIN = '/usr/bin/git'
+GITBIN = 'git'
 
 # The umask is process-wide state and there is no way to read it without
 # setting it, so we read it exactly once, here at import time, while the
